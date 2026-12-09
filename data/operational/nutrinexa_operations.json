@@ -1,0 +1,231 @@
+{
+  "metadata": {
+    "system": "NutriNexa Enterprise Operations",
+    "version": "1.0.0",
+    "last_updated": "2026-11-11",
+    "currency": "IDR"
+  },
+  "inventory": [
+    {
+      "item_name": "Daging Ayam",
+      "category": "protein_hewani",
+      "stock_kg": 4.5,
+      "unit_cost_idr": 38000,
+      "expiry_days_remaining": 1,
+      "storage_type": "cold",
+      "batch_id": "BATCH-AYM-20261110",
+      "status": "mendekati_kadaluarsa"
+    },
+    {
+      "item_name": "Daging Sapi",
+      "category": "protein_hewani",
+      "stock_kg": 0.0,
+      "unit_cost_idr": 135000,
+      "expiry_days_remaining": 0,
+      "storage_type": "frozen",
+      "batch_id": "BATCH-SAP-20261101",
+      "status": "habis"
+    },
+    {
+      "item_name": "Ikan Kembung",
+      "category": "protein_hewani",
+      "stock_kg": 3.0,
+      "unit_cost_idr": 42000,
+      "expiry_days_remaining": 2,
+      "storage_type": "cold",
+      "batch_id": "BATCH-IKN-20261109",
+      "status": "mendekati_kadaluarsa"
+    },
+    {
+      "item_name": "Tempe",
+      "category": "protein_nabati",
+      "stock_kg": 6.0,
+      "unit_cost_idr": 16000,
+      "expiry_days_remaining": 3,
+      "storage_type": "cold",
+      "batch_id": "BATCH-TMP-20261110",
+      "status": "mendekati_kadaluarsa"
+    },
+    {
+      "item_name": "Tahu",
+      "category": "protein_nabati",
+      "stock_kg": 5.0,
+      "unit_cost_idr": 14000,
+      "expiry_days_remaining": 4,
+      "storage_type": "cold",
+      "batch_id": "BATCH-THU-20261110",
+      "status": "aman"
+    },
+    {
+      "item_name": "Jamur Tiram",
+      "category": "protein_nabati",
+      "stock_kg": 2.5,
+      "unit_cost_idr": 24000,
+      "expiry_days_remaining": 2,
+      "storage_type": "cold",
+      "batch_id": "BATCH-JMR-20261110",
+      "status": "mendekati_kadaluarsa"
+    },
+    {
+      "item_name": "Wortel",
+      "category": "sayuran",
+      "stock_kg": 5.0,
+      "unit_cost_idr": 15000,
+      "expiry_days_remaining": 6,
+      "storage_type": "cold",
+      "batch_id": "BATCH-WRT-20261108",
+      "status": "aman"
+    },
+    {
+      "item_name": "Bayam",
+      "category": "sayuran",
+      "stock_kg": 2.0,
+      "unit_cost_idr": 12000,
+      "expiry_days_remaining": 1,
+      "storage_type": "cold",
+      "batch_id": "BATCH-BYM-20261110",
+      "status": "mendekati_kadaluarsa"
+    },
+    {
+      "item_name": "Telur",
+      "category": "protein_hewani",
+      "stock_kg": 4.0,
+      "unit_cost_idr": 29000,
+      "expiry_days_remaining": 10,
+      "storage_type": "dry",
+      "batch_id": "BATCH-TLR-20261105",
+      "status": "aman"
+    },
+    {
+      "item_name": "Beras Merah",
+      "category": "karbohidrat",
+      "stock_kg": 20.0,
+      "unit_cost_idr": 18000,
+      "expiry_days_remaining": 60,
+      "storage_type": "dry",
+      "batch_id": "BATCH-BRS-20261015",
+      "status": "aman"
+    }
+  ],
+  "recipes": [
+    {
+      "name": "Sup Ayam Wortel",
+      "calories": 400.0,
+      "ingredients": {
+        "Daging Ayam": 0.2,
+        "Wortel": 0.1
+      },
+      "allergens": []
+    },
+    {
+      "name": "Pepes Ikan Kembung",
+      "calories": 380.0,
+      "ingredients": {
+        "Ikan Kembung": 0.2,
+        "Wortel": 0.05
+      },
+      "allergens": ["Ikan"]
+    },
+    {
+      "name": "Tempe Bacem & Beras Merah",
+      "calories": 480.0,
+      "ingredients": {
+        "Tempe": 0.15,
+        "Beras Merah": 0.15
+      },
+      "allergens": ["Kedelai"]
+    },
+    {
+      "name": "Tumis Tahu Jamur",
+      "calories": 320.0,
+      "ingredients": {
+        "Tahu": 0.15,
+        "Jamur Tiram": 0.1
+      },
+      "allergens": ["Kedelai"]
+    },
+    {
+      "name": "Omelet Tahu Bayam",
+      "calories": 350.0,
+      "ingredients": {
+        "Tahu": 0.15,
+        "Telur": 0.1,
+        "Bayam": 0.1
+      },
+      "allergens": ["Telur", "Kedelai"]
+    },
+    {
+      "name": "Ayam Panggang Bayam",
+      "calories": 500.0,
+      "ingredients": {
+        "Daging Ayam": 0.25,
+        "Bayam": 0.1
+      },
+      "allergens": []
+    },
+    {
+      "name": "Nasi Merah Tumis Jamur",
+      "calories": 420.0,
+      "ingredients": {
+        "Beras Merah": 0.15,
+        "Jamur Tiram": 0.15,
+        "Wortel": 0.1
+      },
+      "allergens": []
+    }
+  ],
+  "substitution_edges": [
+    ["Daging Sapi", "Daging Ayam"],
+    ["Daging Sapi", "Ikan Kembung"],
+    ["Daging Ayam", "Tempe"],
+    ["Daging Ayam", "Target Gizi Seimbang"],
+    ["Ikan Kembung", "Tempe"],
+    ["Ikan Kembung", "Target Gizi Seimbang"],
+    ["Tempe", "Tahu"],
+    ["Tempe", "Target Gizi Seimbang"],
+    ["Tahu", "Jamur Tiram"],
+    ["Tahu", "Target Gizi Seimbang"],
+    ["Jamur Tiram", "Target Gizi Seimbang"]
+  ],
+  "transactions": [
+    {
+      "transaction_id": "TRX-NX-20261110-001",
+      "client_name": "Kantin Institut Teknologi Del",
+      "order_date": "2026-11-10",
+      "status": "DIPROSES",
+      "items": [
+        {"item_name": "Daging Ayam", "qty_kg": 10.0},
+        {"item_name": "Wortel", "qty_kg": 5.0}
+      ],
+      "subtotal_idr": 455000,
+      "discount_pct": 10.0,
+      "total_idr": 409500
+    },
+    {
+      "transaction_id": "TRX-NX-20261109-002",
+      "client_name": "Katering RSUD Porsea",
+      "order_date": "2026-11-09",
+      "status": "SELESAI",
+      "items": [
+        {"item_name": "Ikan Kembung", "qty_kg": 8.0},
+        {"item_name": "Beras Merah", "qty_kg": 15.0}
+      ],
+      "subtotal_idr": 606000,
+      "discount_pct": 15.0,
+      "total_idr": 515100
+    },
+    {
+      "transaction_id": "TRX-NX-20261111-003",
+      "client_name": "Dapur Sehat Toba",
+      "order_date": "2026-11-11",
+      "status": "MENUNGGU_VALIDASI_STOK",
+      "items": [
+        {"item_name": "Daging Sapi", "qty_kg": 5.0},
+        {"item_name": "Tempe", "qty_kg": 4.0}
+      ],
+      "subtotal_idr": 739000,
+      "discount_pct": 0.0,
+      "total_idr": 739000
+    }
+  ]
+}
