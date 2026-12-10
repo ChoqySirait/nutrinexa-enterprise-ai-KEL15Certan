@@ -619,14 +619,17 @@ class NutriNexaReActAgent:
             )
             _, _, _, answer_text = self._extract_response_parts(response)
             if answer_text:
+                contents.append(types.Content(role="model", parts=[types.Part.from_text(text=answer_text)]))
                 return answer_text
         except Exception as exc:  # noqa: BLE001 - fallback aman saat sintesis penutup gagal
             logger.warning("Gagal menyintesis jawaban penutup saat %s: %s", reason, exc)
 
-        return (
+        fallback_text = (
             "Proses penalaran agen dihentikan sebelum penyelesaian penuh "
             f"({reason}). Silakan periksa ringkasan langkah observasi yang telah terekam."
         )
+        contents.append(types.Content(role="model", parts=[types.Part.from_text(text=fallback_text)]))
+        return fallback_text
 
     async def arun(
         self,
@@ -813,6 +816,7 @@ class NutriNexaReActAgent:
                         terminated_reason="loop_detected",
                         model_name=active_model,
                         total_latency_ms=(time.perf_counter() - run_start) * 1000.0,
+                        conversation_history=contents,
                     )
 
             synthesized = await self._synthesize_on_limit(
@@ -833,6 +837,7 @@ class NutriNexaReActAgent:
                 terminated_reason="max_steps_reached",
                 model_name=active_model,
                 total_latency_ms=(time.perf_counter() - run_start) * 1000.0,
+                conversation_history=contents,
             )
 
     def run(

@@ -507,3 +507,63 @@ def test_multiturn_conversation_history_preserved():
     assert res2.terminated_reason == "final_answer"
     # Panggilan kedua harus memuat histori turn 1 + prompt turn 2
     assert len(fake_client.calls[1]["contents"]) == 3
+
+
+def test_react_self_correction_on_hardened_mcp_solver_validation():
+    """Menguji koreksi diri agen terhadap validasi batas kalori `optimize_daily_menu` pada server FastMCP."""
+    fake_client = ScriptedGenAIClient(
+        [
+            _make_response(
+                [
+                    _make_part(thought=True, text="Coba optimasi menu dengan batas kalori negatif."),
+                    _make_part(
+                        function_call=SimpleNamespace(
+                            id="call-neg-cal",
+                            name="optimize_daily_menu",
+                            args={"meal_slots": ["Makan_Pagi", "Makan_Siang"], "cal_min": -100.0, "cal_max": 1200.0},
+                        )
+                    ),
+                ]
+            ),
+            _make_response(
+                [
+                    _make_part(thought=True, text="Perbaiki `cal_min` menjadi nilai non-negatif sesuai validasi skema."),
+                    _make_part(
+                        function_call=SimpleNamespace(
+                            id="call-fixed-cal",
+                            name="optimize_daily_menu",
+                            args={"meal_slots": ["Makan_Pagi", "Makan_Siang"], "cal_min": 600.0, "cal_max": 1300.0},
+                        )
+                    ),
+                ]
+            ),
+            _make_response([_make_part(text="Menu Makan_Pagi dan Makan_Siang berhasil dioptimasi.")]),
+        ]
+    )
+
+    agent = NutriNexaReActAgent(genai_client=fake_client)
+    result = agent.run("Susun menu Makan_Pagi dan Makan_Siang.")
+
+    assert result.terminated_reason == "final_answer"
+    assert result.self_corrections_count == 1
+    assert result.steps[0].is_error is True
+    assert result.steps[0].observation["error_code"] == "INVALID_ARGUMENTS"
+    assert "self_correction_hint" in result.steps[0].observation
+    assert result.steps[1].is_error is False
+    assert result.steps[1].is_self_correction is True
+    assert len(result.steps[1].observation["data"]["menu_plan"]) == 2
+
+
+def test_react_preserves_conversation_history_on_max_steps_reached():
+    step_call = _make_response(
+        [_make_part(function_call=SimpleNamespace(name="list_food_catalog", args={}))]
+    )
+    synthesis_reply = _make_response([_make_part(text="Ringkasan katalog sementara.")])
+
+    fake_client = ScriptedGenAIClient([step_call, synthesis_reply])
+    agent = NutriNexaReActAgent(genai_client=fake_client, max_steps=1)
+    result = agent.run("Tampilkan katalog pangan.")
+
+    assert result.terminated_reason == "max_steps_reached"
+    assert len(result.conversation_history) >= 4
+    assert result.conversation_history[-1].role == "model"
