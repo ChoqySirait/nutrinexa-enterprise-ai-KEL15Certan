@@ -8,9 +8,11 @@ dan ketahanan penanganan galat (error handling).
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
+from fastmcp import Client
 
 from src.mcp_server import (
     calculate_operational_discount,
@@ -203,6 +205,9 @@ def test_optimize_daily_menu_overconstrained_returns_structured_error():
         (calculate_operational_discount, {"subtotal_idr": 10000, "volume_kg": 5, "client_tier": "vip"}),
         (check_transaction_status, {"transaction_id": "  "}),
         (find_ingredient_substitution, {"source_ingredient": "   "}),
+        (find_ingredient_substitution, {"source_ingredient": "Daging Sapi", "custom_edges": [("", "Tempe")]}),
+        (optimize_daily_menu, {"meal_slots": ["Makan_Pagi", "Makan_Pagi"]}),
+        (optimize_daily_menu, {"meal_slots": ["  "]}),
         (optimize_daily_menu, {"cal_min": 2500.0, "cal_max": 1500.0}),
         (optimize_daily_menu, {"custom_inventory": {"Daging Ayam": -1.0}}),
     ],
@@ -211,3 +216,35 @@ def test_strict_validation_errors_never_crash(fn, kwargs):
     res = fn(**kwargs)
     assert res["status"] == "error"
     assert res["error_code"] == "INVALID_ARGUMENTS"
+
+
+def test_fastmcp_client_protocol_interoperability():
+    """Menguji interoperabilitas penuh protokol MCP (list_tools & call_tool) via fastmcp.Client."""
+
+    async def _run_client_roundtrip():
+        async with Client(mcp) as client:
+            tools = await client.list_tools()
+            tool_names = {tool.name for tool in tools}
+            assert {
+                "check_inventory_stock",
+                "calculate_operational_discount",
+                "check_transaction_status",
+                "list_food_catalog",
+                "find_ingredient_substitution",
+                "optimize_daily_menu",
+            }.issubset(tool_names)
+
+            inv_result = await client.call_tool("check_inventory_stock", {"item_name": "Daging Ayam"})
+            inv_payload = json.loads(inv_result.content[0].text)
+            assert inv_payload["status"] == "ok"
+            assert inv_payload["data"]["items"][0]["item_name"] == "Daging Ayam"
+
+            sub_result = await client.call_tool(
+                "find_ingredient_substitution",
+                {"source_ingredient": "Daging Sapi"},
+            )
+            sub_payload = json.loads(sub_result.content[0].text)
+            assert sub_payload["status"] == "ok"
+            assert sub_payload["data"]["optimal_path"][-1] == "Target Gizi Seimbang"
+
+    asyncio.run(_run_client_roundtrip())

@@ -15,7 +15,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastmcp import FastMCP
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from src.csp_solver import NutriNexaCSP, Recipe, backtracking_search
 from src.search_solver import (
@@ -117,6 +124,19 @@ class SubstitutionQueryInput(BaseModel):
         description="Daftar pasangan edge substitusi kustom [(asal, tujuan), ...] (opsional).",
     )
 
+    @field_validator("custom_edges")
+    @classmethod
+    def _validate_custom_edges(cls, edges: list[tuple[str, str]] | None) -> list[tuple[str, str]] | None:
+        if edges is None:
+            return None
+        cleaned: list[tuple[str, str]] = []
+        for u, v in edges:
+            u_clean, v_clean = str(u).strip(), str(v).strip()
+            if not u_clean or not v_clean:
+                raise ValueError("Setiap edge pada `custom_edges` harus memiliki simpul asal dan tujuan non-kosong.")
+            cleaned.append((u_clean, v_clean))
+        return cleaned
+
 
 class MenuOptimizationInput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -155,6 +175,16 @@ class MenuOptimizationInput(BaseModel):
         default=None,
         description="Peta stok bahan kustom {nama_bahan: stok_kg} (opsional).",
     )
+
+    @field_validator("meal_slots")
+    @classmethod
+    def _validate_meal_slots(cls, slots: list[str]) -> list[str]:
+        cleaned = [str(s).strip() for s in slots]
+        if any(not s for s in cleaned):
+            raise ValueError("Setiap nama slot pada `meal_slots` tidak boleh kosong.")
+        if len(set(cleaned)) != len(cleaned):
+            raise ValueError("Daftar `meal_slots` tidak boleh mengandung nama slot duplikat.")
+        return cleaned
 
     @model_validator(mode="after")
     def _validate_calorie_bounds_and_inventory(self) -> MenuOptimizationInput:
