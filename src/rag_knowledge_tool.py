@@ -3,12 +3,13 @@ NutriNexa RAG Knowledge Tool, Grounded Citations & Hallucination Guard (Mileston
 
 Menghubungkan ChromaDB (hasil Milestone T03) ke dalam ekosistem agen ReAct sebagai
 tool pencarian pengetahuan (`retrieve_knowledge_base`), menjamin sitasi sumber yang
-presisi (source_id & chunk_id), serta menegakkan penolakan aman (OOD refusal) dan
-penjaga halusinasi berbasis ambang batas kemiripan terkalibrasi.
+presisi berbasis manifest korpus, melaksanakan citation repair & verifikasi angka
+tingkat kalimat, serta menegakkan penolakan aman (OOD refusal).
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import dataclass, field
@@ -23,28 +24,81 @@ from src.knowledge_base.vector_store import ChromaVectorStore
 
 logger = logging.getLogger(__name__)
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_PERSIST_DIR = PROJECT_ROOT / "storage" / "chroma_db"
+DEFAULT_MANIFEST_PATH = PROJECT_ROOT / "data" / "knowledge_base" / "manifest.json"
+
 # Ambang batas Three-Way Decision hasil kalibrasi T03 (reports/benchmark_summary.json):
-# - similarity < 0.840  -> Reject (Out-of-Domain / di luar cakupan korpus)
-# - 0.840 <= sim < 0.855 -> Abstain (Confidence rendah / perlu klarifikasi)
-# - similarity >= 0.855 -> Accept (Grounded evidence siap disitasi)
 DEFAULT_REJECT_THRESHOLD = 0.84
 DEFAULT_ABSTAIN_UPPER_THRESHOLD = 0.855
 
-# Pola regex untuk mendeteksi ID dokumen & ID chunk korpus NutriNexa pada teks jawaban
-_KNOWN_CHUNK_ID_PATTERN = re.compile(
-    r"\b(?:REG|SOP|PEDOMAN|PANDUAN|PERMENKES|TKPI)-[A-Z0-9-]+_p\d+_c\d+\b"
-)
-_KNOWN_SOURCE_ID_PATTERN = re.compile(
-    r"\b(?:REG|SOP|PEDOMAN|PANDUAN|PERMENKES|TKPI)-[A-Z0-9-]+\b"
-)
+# Pola tag sitasi: [SOURCE_ID | CHUNK_ID] atau [SOURCE_ID | CHUNK_ID | Bag: ... | Hal: ...]
+_CITATION_TAG_PATTERN = re.compile(r"\[([^|\]]+?)\s*\|\s*([^|\]]+?)(?:\s*\|[^\]]*)?\]")
+# Pola umum untuk menangkap chunk_id atau ID dokumen bernuansa kode (huruf kapital + strip + tahun/angka)
+_GENERIC_CHUNK_ID_PATTERN = re.compile(r"\b[A-Z][A-Z0-9-]+_p\d+_c\d+\b")
+_GENERIC_SOURCE_ID_PATTERN = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]+){2,}\b")
+# Pola angka untuk verifikasi klaim numerik tingkat kalimat (mendukung koma/titik desimal & ribuan)
+_NUMBER_PATTERN = re.compile(r"(?<![A-Za-z0-9_-])\d+(?:[.,]\d+)?(?![A-Za-z0-9_-])")
 
-# Instruksi sistem tambahan untuk menegakkan sitasi presisi dan penolakan aman
 RAG_GROUNDING_INSTRUCTIONS = """ATURAN SITASI & ANTI-HALUSINASI (WAJIB):
 1. Untuk pertanyaan terkait SOP dapur, regulasi pangan, alergen, gizi, atau pengurangan food waste, WAJIB panggil tool `retrieve_knowledge_base` terlebih dahulu.
 2. Setiap klaim kebijakan atau angka gizi dari dokumen pengetahuan WAJIB menyertakan sitasi presisi dalam format `[source_id | chunk_id]` sesuai hasil observasi tool.
 3. JANGAN pernah mengarang `source_id`, `chunk_id`, isi regulasi, atau angka yang tidak muncul pada observasi tool.
 4. Jika `retrieve_knowledge_base` mengembalikan `"decision": "reject"` (di luar domain) atau tidak ada alat operasional MCP yang relevan, TOLAK secara sopan dan jujur dengan menyatakan bahwa topik tersebut berada di luar cakupan pengetahuan NutriNexa.
-5. Jika `retrieve_knowledge_base` mengembalikan `"decision": "abstain"`, sampaikan keterbatasan keyakinan dan minta klarifikasi pengguna tanpa berspekulasi."""
+5. Jika pertanyaan masih berada dalam domain pangan/gizi tetapi informasi spesifik yang diminta TIDAK TERSEDIA di korpus maupun alat operasional, nyatakan secara jujur bahwa informasi tersebut tidak tersedia di korpus/database — JANGAN mengisi kekosongan dari pengetahuan umum model.
+6. Jika `retrieve_knowledge_base` mengembalikan `"decision": "abstain"`, sampaikan keterbatasan keyakinan dan minta klarifikasi pengguna tanpa berspekulasi."""
+
+
+def load_manifest_source_ids(manifest_path: Path | None = None) -> set[str]:
+    """Membaca himpunan `source_id` resmi dari `data/knowledge_base/manifest.json`."""
+    target = Path(manifest_path or DEFAULT_MANIFEST_PATH)
+    if not target.exists():
+        return set()
+    try:
+        with target.open("r", encoding="utf-8") as fh:
+            payload = json.load(fh)
+        return {
+            str(doc["source_id"]).strip()
+            for doc in payload.get("documents", [])
+            if isinstance(doc, dict) and doc.get("source_id")
+        }
+    except Exception as exc:  # noqa: BLE001 - fallback aman jika manifest rusak
+        logger.warning("Gagal membaca manifest source_id dari %s: %s", target, exc)
+        return set()
+
+
+def _normalize_number_tokens(text: str) -> set[str]:
+    """Menormalisasi representasi angka (koma/titik desimal) agar perbandingan tahan format."""
+    normalized: set[str] = set()
+    for match in _NUMBER_PATTERN.findall(text):
+        raw = match.strip()
+        normalized.add(raw)
+        # Normalisasi koma desimal Indonesia (misal "5,5" -> "5.5")
+        if "," in raw and "." not in raw:
+            dot_form = raw.replace(",", ".")
+            normalized.add(dot_form)
+            try:
+                normalized.add(str(float(dot_form)).rstrip("0").rstrip("."))
+            except ValueError:
+                pass
+        elif "." in raw:
+            # Cek apakah ribuan (mis. 2.000) atau desimal (mis. 1.5)
+            parts = raw.split(".")
+            if len(parts) == 2 and len(parts[1]) == 3 and parts[1].isdigit():
+                normalized.add(raw.replace(".", ""))
+            else:
+                try:
+                    normalized.add(str(float(raw)).rstrip("0").rstrip("."))
+                except ValueError:
+                    pass
+    return normalized
+
+
+def _split_sentences(text: str) -> list[str]:
+    """Memecah teks jawaban menjadi kalimat tanpa memotong tag sitasi atau angka desimal."""
+    # Pecah berdasarkan baris baru atau tanda titik/tanya/seru yang diikuti spasi + huruf/bracket
+    chunks = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\[])|\n+", text)
+    return [c.strip() for c in chunks if c and c.strip()]
 
 
 @dataclass(frozen=True)
@@ -116,18 +170,13 @@ def _result_to_citation(result: RetrievalResult) -> CitationRecord:
 class RAGKnowledgeTool:
     """
     Pembungkus SemanticRetriever + ChromaDB (T03) menjadi tool RAG siap pakai untuk agen ReAct.
-
-    Menangani:
-    - Lazy initialization EmbeddingEngine & ChromaVectorStore agar ringan saat konstruksi
-    - Three-way OOD gating (accept / abstain / reject) berbasis skor kemiripan kosinus
-    - Pembentukan sitasi presisi (source_id, chunk_id, section, halaman)
     """
 
     def __init__(
         self,
         retriever: SemanticRetriever | None = None,
         *,
-        persist_directory: str | Path = ChromaVectorStore.DEFAULT_PERSIST_DIR,
+        persist_directory: str | Path = DEFAULT_PERSIST_DIR,
         collection_name: str = ChromaVectorStore.DEFAULT_COLLECTION_NAME,
         default_top_k: int = 4,
         reject_threshold: float = DEFAULT_REJECT_THRESHOLD,
@@ -143,7 +192,8 @@ class RAGKnowledgeTool:
             raise ValueError("`default_top_k` minimal bernilai 1.")
 
         self._retriever = retriever
-        self.persist_directory = Path(persist_directory)
+        raw_dir = Path(persist_directory)
+        self.persist_directory = raw_dir if raw_dir.is_absolute() else (PROJECT_ROOT / raw_dir)
         self.collection_name = collection_name
         self.default_top_k = default_top_k
         self.reject_threshold = reject_threshold
@@ -193,12 +243,13 @@ class RAGKnowledgeTool:
                 "status": "error",
                 "tool": "retrieve_knowledge_base",
                 "error_code": "INVALID_ARGUMENTS",
+                "error_category": "recoverable",
                 "message": "Parameter `query` wajib berupa string non-kosong.",
+                "hint": "Masukkan kata kunci pencarian bahasa Indonesia yang valid pada `query`.",
             }
 
         effective_top_k = max(1, min(int(top_k or self.default_top_k), 10))
 
-        # Bangun filter metadata ChromaDB jika pengguna/agen memfilter kategori atau source_id
         where_clauses: list[dict[str, Any]] = []
         if isinstance(category, str) and category.strip():
             where_clauses.append({"category": category.strip()})
@@ -212,21 +263,20 @@ class RAGKnowledgeTool:
             where_filter = {"$and": where_clauses}
 
         try:
-            # Cek apakah koleksi vector store sudah terisi dokumen sebelum query
             total_docs = self.retriever.vector_store.count()
             if total_docs == 0:
                 return {
                     "status": "error",
                     "tool": "retrieve_knowledge_base",
                     "error_code": "KNOWLEDGE_BASE_EMPTY",
+                    "error_category": "terminal",
                     "message": (
                         "Basis pengetahuan ChromaDB masih kosong. Jalankan pipeline ingesti "
                         "`scripts/ingest_corpus.py` terlebih dahulu."
                     ),
+                    "hint": "Jalankan `uv run python scripts/ingest_corpus.py --chunk-size 150 --chunk-overlap 30 --replace`.",
                 }
 
-            # Ambil kandidat teratas tanpa memotong di bawah reject_threshold dulu agar
-            # max_similarity tetap dapat diukur untuk keputusan OOD yang akurat
             candidates = self.retriever.retrieve(
                 query=query.strip(),
                 top_k=effective_top_k,
@@ -235,12 +285,13 @@ class RAGKnowledgeTool:
                 enable_mmr=self.enable_mmr,
                 mmr_lambda=self.mmr_lambda,
             )
-        except Exception as exc:  # Isolasi error agar loop ReAct tetap aman
+        except Exception as exc:
             logger.exception("Gagal melakukan retrieval ChromaDB untuk query '%s'", query)
             return {
                 "status": "error",
                 "tool": "retrieve_knowledge_base",
                 "error_code": "KNOWLEDGE_BASE_UNAVAILABLE",
+                "error_category": "terminal",
                 "message": f"Gagal mengakses basis pengetahuan ChromaDB: {exc}",
             }
 
@@ -267,7 +318,6 @@ class RAGKnowledgeTool:
         max_similarity = max(float(item.similarity) for item in candidates)
         decision = self._classify_confidence(max_similarity)
 
-        # Zona REJECT: skor kemiripan di bawah ambang batas -> tolak aman sebagai OOD
         if decision == "reject":
             return {
                 "status": "out_of_domain",
@@ -288,7 +338,6 @@ class RAGKnowledgeTool:
                 ),
             }
 
-        # Saring hanya chunk yang minimal lolos reject_threshold agar evidence tidak tercemar noise
         grounded_candidates = [
             item for item in candidates if float(item.similarity) >= self.reject_threshold
         ]
@@ -314,7 +363,6 @@ class RAGKnowledgeTool:
 
         citation_dicts = [c.to_dict() for c in citations]
 
-        # Zona ABSTAIN: kemiripan di zona abu-abu -> kembalikan hasil dengan peringatan kehati-hatian
         if decision == "abstain":
             return {
                 "status": "abstain",
@@ -331,11 +379,11 @@ class RAGKnowledgeTool:
                 "guard_instruction": (
                     "Relevansi dokumen berada di zona kepercayaan sedang (abstain). "
                     "Sampaikan hanya fakta yang benar-benar tertulis pada cuplikan, nyatakan "
-                    "keterbatasan konteks, dan minta klarifikasi bila diperlukan."
+                    "keterbatasan konteks (atau bahwa informasi spesifik tidak tersedia), "
+                    "dan minta klarifikasi bila diperlukan."
                 ),
             }
 
-        # Zona ACCEPT: bukti terverifikasi siap digunakan dengan sitasi presisi
         return {
             "status": "ok",
             "tool": "retrieve_knowledge_base",
@@ -357,7 +405,7 @@ class RAGKnowledgeTool:
             name=name,
             description=(
                 "Mencari informasi terverifikasi dari basis pengetahuan ChromaDB NutriNexa "
-                "(SOP dapur, FEFO/FIFO, HACCP, regulasi alergen BPOM, AKG Kemenkes, diet diabetes, "
+                "(SOP dapur, FEFO/FIFO, HACCP, regulasi alergen BPOM, AKG Kemenkes, TKPI, diet diabetes, "
                 "dan panduan pengurangan food waste). Mengembalikan potongan teks berserta `source_id`, "
                 "`chunk_id`, dan status kepercayaan OOD."
             ),
@@ -400,33 +448,37 @@ class GuardAuditSummary:
     unverified_source_ids: set[str] = field(default_factory=set)
     cited_chunk_ids: set[str] = field(default_factory=set)
     unverified_chunk_ids: set[str] = field(default_factory=set)
+    unverified_refs: list[str] = field(default_factory=list)
+    unsupported_numbers: list[str] = field(default_factory=list)
+    missing_citations: bool = False
+    grounding_verified: bool = True
     mcp_succeeded: bool = False
     enforced_ood_refusal: bool = False
+    citation_repair_requested: bool = False
     appended_citations: bool = False
 
 
 class HallucinationGuard:
     """
     Penjaga anti-halusinasi & penegak sitasi presisi pada tingkat observasi dan jawaban akhir.
-
-    Bekerja sebagai `post_observation_hook` dan `post_answer_hook` pada `NutriNexaReActAgent`:
-    1. Menolak jawaban spekulatif ketika RAG memutuskan OOD (`reject`) dan tidak ada data MCP pendukung.
-    2. Mendeteksi `source_id` palsu/tidak pernah diobservasi (fabricated citation) pada jawaban LLM.
-    3. Menyisipkan daftar sitasi presisi (`source_id` & `chunk_id`) secara otomatis bila LLM lupa mencantumkannya.
     """
 
     def __init__(
         self,
         *,
         rag_tool_name: str = "retrieve_knowledge_base",
-        auto_append_citations: bool = True,
+        auto_append_citations: bool = False,
         strict_ood_refusal: bool = True,
         flag_unverified_citations: bool = True,
+        verify_numeric_claims: bool = True,
+        manifest_path: Path | None = None,
     ) -> None:
         self.rag_tool_name = rag_tool_name
         self.auto_append_citations = auto_append_citations
         self.strict_ood_refusal = strict_ood_refusal
         self.flag_unverified_citations = flag_unverified_citations
+        self.verify_numeric_claims = verify_numeric_claims
+        self.manifest_source_ids = load_manifest_source_ids(manifest_path)
         self.last_audit: GuardAuditSummary | None = None
 
     def post_observation_hook(
@@ -451,10 +503,11 @@ class HallucinationGuard:
     def _collect_rag_evidence(
         steps: list[ThoughtStep],
         rag_tool_name: str,
-    ) -> tuple[GuardAuditSummary, dict[str, dict[str, Any]], str | None]:
-        """Mengumpulkan seluruh bukti RAG dan status MCP dari riwayat ThoughtStep."""
+    ) -> tuple[GuardAuditSummary, dict[str, dict[str, Any]], dict[str, str], str | None]:
+        """Mengumpulkan seluruh bukti RAG, teks chunk, dan status MCP dari riwayat ThoughtStep."""
         summary = GuardAuditSummary()
         citation_by_key: dict[str, dict[str, Any]] = {}
+        chunk_texts: dict[str, str] = {}
         latest_refusal_message: str | None = None
 
         for step in steps:
@@ -472,21 +525,149 @@ class HallucinationGuard:
                         continue
                     src_id = str(item.get("source_id") or "").strip()
                     chk_id = str(item.get("chunk_id") or "").strip()
+                    txt = str(item.get("text") or "")
                     if src_id:
                         summary.observed_source_ids.add(src_id)
                     if chk_id:
                         summary.observed_chunk_ids.add(chk_id)
+                        chunk_texts[chk_id] = txt
                     key = f"{src_id}|{chk_id}"
                     if key not in citation_by_key and src_id:
                         citation_by_key[key] = item
             elif step.action_source == "mcp" and not step.is_error:
                 summary.mcp_succeeded = True
 
-        return summary, citation_by_key, latest_refusal_message
+        return summary, citation_by_key, chunk_texts, latest_refusal_message
+
+    def _audit_answer_text(
+        self,
+        answer_text: str,
+        summary: GuardAuditSummary,
+        citation_by_key: dict[str, dict[str, Any]],
+        chunk_texts: dict[str, str],
+    ) -> GuardAuditSummary:
+        """Mengaudit sitasi terstruktur `[source_id | chunk_id]` serta klaim angka tingkat kalimat."""
+        # 1. Ekstrak pasangan [source_id | chunk_id ...] yang ditulis oleh model
+        cited_sources: set[str] = set()
+        cited_chunks: set[str] = set()
+
+        for match in _CITATION_TAG_PATTERN.finditer(answer_text):
+            src_part = match.group(1).strip()
+            chk_part = match.group(2).strip()
+            if src_part:
+                cited_sources.add(src_part)
+            if chk_part:
+                cited_chunks.add(chk_part)
+
+        # 2. Deteksi pula penyebutan ID di luar bracket (misal "SOP-PALSU-2099" atau chunk_id standalone)
+        text_without_tags = _CITATION_TAG_PATTERN.sub("", answer_text)
+        standalone_chunks = set(_GENERIC_CHUNK_ID_PATTERN.findall(text_without_tags))
+        cited_chunks |= standalone_chunks
+        text_without_chunks = _GENERIC_CHUNK_ID_PATTERN.sub("", text_without_tags)
+
+        for chk in standalone_chunks:
+            inferred_src = chk.split("_p")[0]
+            if inferred_src:
+                cited_sources.add(inferred_src)
+
+        known_valid_sources = self.manifest_source_ids | summary.observed_source_ids
+        for token in _GENERIC_SOURCE_ID_PATTERN.findall(text_without_chunks):
+            # Hindari false positive pada ID transaksi TRX-NX-... atau ID batch BATCH-...
+            if token.startswith(("TRX-NX-", "BATCH-")):
+                continue
+            if token in known_valid_sources or re.search(r"-\d{4}\b", token):
+                cited_sources.add(token)
+
+        summary.cited_source_ids = cited_sources
+        summary.cited_chunk_ids = cited_chunks
+        summary.unverified_source_ids = cited_sources - summary.observed_source_ids
+        summary.unverified_chunk_ids = cited_chunks - summary.observed_chunk_ids
+        summary.unverified_refs = sorted(summary.unverified_source_ids | summary.unverified_chunk_ids)
+
+        has_accepted_or_abstain_rag = any(d in {"accept", "abstain"} for d in summary.rag_decisions)
+        if has_accepted_or_abstain_rag and citation_by_key:
+            has_verified_citation = bool(
+                (cited_chunks & summary.observed_chunk_ids)
+                or (cited_sources & summary.observed_source_ids)
+            )
+            summary.missing_citations = not has_verified_citation
+        else:
+            summary.missing_citations = False
+
+        # 3. Cek klaim angka per kalimat yang memuat sitasi
+        unsupported_numbers: list[str] = []
+        if self.verify_numeric_claims and has_accepted_or_abstain_rag and chunk_texts:
+            for sentence in _split_sentences(answer_text):
+                tags_in_sentence = _CITATION_TAG_PATTERN.findall(sentence)
+                if not tags_in_sentence:
+                    continue
+                sentence_body = _CITATION_TAG_PATTERN.sub("", sentence)
+                raw_numbers = _NUMBER_PATTERN.findall(sentence_body)
+                if not raw_numbers:
+                    continue
+
+                cited_chunk_pool = ""
+                for src_part, chk_part in tags_in_sentence:
+                    chk_key = chk_part.strip()
+                    if chk_key in chunk_texts:
+                        cited_chunk_pool += " " + chunk_texts[chk_key]
+                    else:
+                        # Fallback bila model menyitir source_id yang sah namun chunk_id sedikit berbeda
+                        for cid, ctext in chunk_texts.items():
+                            if cid.startswith(src_part.strip()):
+                                cited_chunk_pool += " " + ctext
+
+                if not cited_chunk_pool.strip():
+                    continue
+                allowed_nums = _normalize_number_tokens(cited_chunk_pool)
+                for num in raw_numbers:
+                    num_forms = _normalize_number_tokens(num)
+                    if not (num_forms & allowed_nums) and num not in unsupported_numbers:
+                        unsupported_numbers.append(num)
+
+        summary.unsupported_numbers = unsupported_numbers
+        summary.grounding_verified = (
+            not summary.missing_citations
+            and not summary.unverified_refs
+            and not summary.unsupported_numbers
+        )
+        return summary
+
+    def build_citation_repair_prompt(self, answer: str, steps: list[ThoughtStep]) -> str | None:
+        """
+        Memeriksa apakah jawaban membutuhkan 1x citation repair oleh model.
+        Mengembalikan prompt perbaikan jika RAG dipakai (`accept`/`abstain`) tetapi
+        sitasi hilang atau terdapat referensi tak terverifikasi; None jika sudah valid.
+        """
+        summary, citation_by_key, chunk_texts, _ = self._collect_rag_evidence(steps, self.rag_tool_name)
+        if not summary.rag_invoked or not citation_by_key:
+            return None
+        if summary.rag_decisions and all(d == "reject" for d in summary.rag_decisions) and not summary.mcp_succeeded:
+            return None
+
+        self._audit_answer_text(answer or "", summary, citation_by_key, chunk_texts)
+        if not summary.missing_citations and not summary.unverified_refs:
+            return None
+
+        summary.citation_repair_requested = True
+        allowed_tag_lines: list[str] = []
+        for item in citation_by_key.values():
+            fallback_tag = f"[{item.get('source_id')} | {item.get('chunk_id')}]"
+            tag = item.get("citation_tag") or fallback_tag
+            allowed_tag_lines.append(f"- {tag}")
+        allowed_tags = "\n".join(allowed_tag_lines)
+        return (
+            "[SISTEM — PERBAIKAN SITASI WAJIB]\n"
+            "Jawaban Anda belum menyertakan tag sitasi terverifikasi atau mengandung referensi yang tidak ada "
+            "di hasil observasi. Tulis ulang jawaban Anda dengan tetap mempertahankan isi yang akurat, "
+            "dan HANYA gunakan tag sitasi resmi berikut pada setiap klaim dari dokumen:\n"
+            f"{allowed_tags}\n"
+            "Jangan mengarang sumber atau angka baru."
+        )
 
     def post_answer_hook(self, answer: str, steps: list[ThoughtStep]) -> str:
         """Memvalidasi jawaban akhir agen terhadap bukti observasi RAG & MCP."""
-        summary, citation_by_key, latest_refusal_message = self._collect_rag_evidence(
+        summary, citation_by_key, chunk_texts, latest_refusal_message = self._collect_rag_evidence(
             steps, self.rag_tool_name
         )
         cleaned_answer = (answer or "").strip()
@@ -500,59 +681,53 @@ class HallucinationGuard:
             and not summary.mcp_succeeded
         ):
             summary.enforced_ood_refusal = True
+            summary.grounding_verified = True
             self.last_audit = summary
             return latest_refusal_message or (
                 "Maaf, pertanyaan tersebut berada di luar domain pengetahuan dan layanan "
                 "operasional NutriNexa sehingga saya tidak dapat memberikan jawaban."
             )
 
-        # 2. Audit sitasi: deteksi source_id maupun chunk_id yang disebut namun tidak ada di observasi
-        # Hapus chunk_id terlebih dahulu sebelum mencocokkan source_id agar prefix chunk tidak terhitung ganda
-        cited_chunks = set(_KNOWN_CHUNK_ID_PATTERN.findall(cleaned_answer))
-        answer_without_chunks = _KNOWN_CHUNK_ID_PATTERN.sub("", cleaned_answer)
-        cited_ids = set(_KNOWN_SOURCE_ID_PATTERN.findall(answer_without_chunks)) | {
-            chk.split("_p")[0] for chk in cited_chunks
-        }
-        summary.cited_source_ids = cited_ids
-        summary.cited_chunk_ids = cited_chunks
-        unverified_sources = cited_ids - summary.observed_source_ids
-        unverified_chunks = cited_chunks - summary.observed_chunk_ids
-        summary.unverified_source_ids = unverified_sources
-        summary.unverified_chunk_ids = unverified_chunks
+        # 2. Audit sitasi & angka
+        self._audit_answer_text(cleaned_answer, summary, citation_by_key, chunk_texts)
 
-        unverified_refs = sorted(unverified_sources | unverified_chunks)
-        if self.flag_unverified_citations and unverified_refs:
-            logger.warning("Terdeteksi sitasi tidak terverifikasi pada jawaban agen: %s", unverified_refs)
-            unverified_list = ", ".join(unverified_refs)
-            cleaned_answer = (
-                f"{cleaned_answer}\n\n"
-                f"[Peringatan Verifikasi: Referensi `{unverified_list}` tidak ditemukan dalam hasil observasi alat.]"
+        warnings: list[str] = []
+        if self.flag_unverified_citations and summary.unverified_refs:
+            logger.warning("Terdeteksi sitasi tidak terverifikasi pada jawaban agen: %s", summary.unverified_refs)
+            warnings.append(
+                f"Referensi `{', '.join(summary.unverified_refs)}` tidak ditemukan dalam hasil observasi alat."
             )
 
-        # 3. Pastikan sitasi presisi selalu muncul saat jawaban bersumber dari RAG yang diterima
-        has_accepted_or_abstain_rag = any(d in {"accept", "abstain"} for d in summary.rag_decisions)
-        if (
-            self.auto_append_citations
-            and has_accepted_or_abstain_rag
-            and citation_by_key
-            and not (cited_ids & summary.observed_source_ids)
-        ):
-            summary.appended_citations = True
-            citation_lines = ["Sumber Terverifikasi:"]
-            for item in citation_by_key.values():
-                tag = item.get("citation_tag") or f"[{item.get('source_id')} | {item.get('chunk_id')}]"
-                title = item.get("source_title") or item.get("source_id")
-                sim = item.get("similarity")
-                sim_text = f" (skor: {sim:.3f})" if isinstance(sim, (int, float)) else ""
-                citation_lines.append(f"- {tag} — {title}{sim_text}")
-            cleaned_answer = f"{cleaned_answer}\n\n" + "\n".join(citation_lines)
+        if summary.unsupported_numbers:
+            logger.warning("Terdeteksi angka tanpa dukungan chunk tersitasi: %s", summary.unsupported_numbers)
+            warnings.append(
+                f"Angka `{', '.join(summary.unsupported_numbers)}` pada kalimat bersitasi tidak ditemukan di teks chunk yang dirujuk."
+            )
 
-        # 4. Tambahkan catatan kehati-hatian bila seluruh bukti RAG berada pada zona abstain
+        if summary.missing_citations:
+            if self.auto_append_citations and citation_by_key:
+                summary.appended_citations = True
+                citation_lines = ["Sumber Terverifikasi (legacy auto-append):"]
+                for item in citation_by_key.values():
+                    tag = item.get("citation_tag") or f"[{item.get('source_id')} | {item.get('chunk_id')}]"
+                    title = item.get("source_title") or item.get("source_id")
+                    citation_lines.append(f"- {tag} — {title}")
+                cleaned_answer = f"{cleaned_answer}\n\n" + "\n".join(citation_lines)
+            else:
+                warnings.append(
+                    "Jawaban menggunakan bukti basis pengetahuan tetapi tidak menyertakan sitasi `[source_id | chunk_id]` yang terverifikasi."
+                )
+
+        if warnings:
+            cleaned_answer = f"{cleaned_answer}\n\n[Peringatan Verifikasi: {' '.join(warnings)}]"
+
+        # 3. Catatan kehati-hatian bila seluruh bukti RAG berada pada zona abstain
         if (
             summary.rag_decisions
             and all(d == "abstain" for d in summary.rag_decisions)
             and "keterbatasan" not in cleaned_answer.lower()
             and "klarifikasi" not in cleaned_answer.lower()
+            and "tidak tersedia" not in cleaned_answer.lower()
         ):
             cleaned_answer = (
                 f"{cleaned_answer}\n\n"
@@ -567,7 +742,7 @@ class HallucinationGuard:
 def create_rag_knowledge_tool(
     retriever: SemanticRetriever | None = None,
     *,
-    persist_directory: str | Path = ChromaVectorStore.DEFAULT_PERSIST_DIR,
+    persist_directory: str | Path = DEFAULT_PERSIST_DIR,
     collection_name: str = ChromaVectorStore.DEFAULT_COLLECTION_NAME,
     reject_threshold: float = DEFAULT_REJECT_THRESHOLD,
     abstain_upper_threshold: float = DEFAULT_ABSTAIN_UPPER_THRESHOLD,
@@ -587,7 +762,7 @@ def create_rag_knowledge_tool(
 def create_grounded_nutrinexa_agent(
     *,
     retriever: SemanticRetriever | None = None,
-    persist_directory: str | Path = ChromaVectorStore.DEFAULT_PERSIST_DIR,
+    persist_directory: str | Path = DEFAULT_PERSIST_DIR,
     collection_name: str = ChromaVectorStore.DEFAULT_COLLECTION_NAME,
     reject_threshold: float = DEFAULT_REJECT_THRESHOLD,
     abstain_upper_threshold: float = DEFAULT_ABSTAIN_UPPER_THRESHOLD,
@@ -599,7 +774,7 @@ def create_grounded_nutrinexa_agent(
     Merakit NutriNexaReActAgent yang sudah terhubung penuh dengan:
     - RAG Knowledge Tool berbasis ChromaDB (T03)
     - Instruksi sitasi presisi & penolakan OOD
-    - HallucinationGuard pada hook observasi & jawaban akhir
+    - HallucinationGuard (citation repair, verifikasi angka, & audit jawaban akhir)
     """
     _, rag_spec = create_rag_knowledge_tool(
         retriever=retriever,
@@ -622,5 +797,6 @@ def create_grounded_nutrinexa_agent(
         extra_instructions=combined_instructions,
         post_observation_hook=active_guard.post_observation_hook,
         post_answer_hook=active_guard.post_answer_hook,
+        citation_repair_prompt_builder=active_guard.build_citation_repair_prompt,
         **agent_kwargs,
     )
