@@ -8,10 +8,15 @@ dependencies = [
     "google-genai>=3.9.0",
     "numpy>=1.26.0",
     "pypdf>=5.0.0",
-    "pytest>=9.1.1",
-    "ruff>=0.16.7",
+    "python-dotenv>=1.0.0",
     "sentence-transformers>=3.0.0",
     "torch>=2.2.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "ruff>=0.16.7",
 ]
 
 [tool.pytest.ini_options]
