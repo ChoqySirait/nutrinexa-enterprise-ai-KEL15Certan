@@ -187,10 +187,91 @@
     ["Tahu", "Target Gizi Seimbang"],
     ["Jamur Tiram", "Target Gizi Seimbang"]
   ],
+  "business_policies": [
+    {
+      "policy_key": "expiry_warning_days",
+      "value": 3.0,
+      "unit": "days",
+      "description": "Batas sisa masa simpan untuk peringatan bahan mendekati kedaluwarsa (FEFO warning).",
+      "source_ref": "SOP-INVENTORY-FEFO-2026 §1"
+    },
+    {
+      "policy_key": "expiry_critical_days",
+      "value": 1.0,
+      "unit": "days",
+      "description": "Batas sisa masa simpan kritis untuk prioritas wajib pakai pada optimasi menu harian.",
+      "source_ref": "Kebijakan operasional simulasi tim (tidak ada di korpus)"
+    },
+    {
+      "policy_key": "discount_tier_standard_pct",
+      "value": 0.0,
+      "unit": "percent",
+      "description": "Diskon dasar untuk klien tier standard.",
+      "source_ref": "Kebijakan operasional simulasi tim (tidak ada di korpus)"
+    },
+    {
+      "policy_key": "discount_tier_institutional_pct",
+      "value": 5.0,
+      "unit": "percent",
+      "description": "Diskon dasar untuk klien tier institutional.",
+      "source_ref": "Kebijakan operasional simulasi tim (tidak ada di korpus)"
+    },
+    {
+      "policy_key": "discount_tier_enterprise_pct",
+      "value": 10.0,
+      "unit": "percent",
+      "description": "Diskon dasar untuk klien tier enterprise.",
+      "source_ref": "Kebijakan operasional simulasi tim (tidak ada di korpus)"
+    },
+    {
+      "policy_key": "discount_volume_tier1_min_kg",
+      "value": 15.0,
+      "unit": "kg",
+      "description": "Ambang batas berat pesanan minimum untuk diskon volume tingkat 1.",
+      "source_ref": "Kebijakan operasional simulasi tim (tidak ada di korpus)"
+    },
+    {
+      "policy_key": "discount_volume_tier1_pct",
+      "value": 5.0,
+      "unit": "percent",
+      "description": "Tarif diskon volume tingkat 1 (volume >= 15 kg).",
+      "source_ref": "Kebijakan operasional simulasi tim (tidak ada di korpus)"
+    },
+    {
+      "policy_key": "discount_volume_tier2_min_kg",
+      "value": 50.0,
+      "unit": "kg",
+      "description": "Ambang batas berat pesanan minimum untuk diskon volume tingkat 2.",
+      "source_ref": "Kebijakan operasional simulasi tim (tidak ada di korpus)"
+    },
+    {
+      "policy_key": "discount_volume_tier2_pct",
+      "value": 10.0,
+      "unit": "percent",
+      "description": "Tarif diskon volume tingkat 2 (volume >= 50 kg).",
+      "source_ref": "Kebijakan operasional simulasi tim (tidak ada di korpus)"
+    },
+    {
+      "policy_key": "discount_zero_waste_bonus_pct",
+      "value": 10.0,
+      "unit": "percent",
+      "description": "Bonus diskon zero-waste jika memprioritaskan bahan mendekati kedaluwarsa.",
+      "source_ref": "Kebijakan operasional simulasi tim (tidak ada di korpus)"
+    },
+    {
+      "policy_key": "discount_max_cap_pct",
+      "value": 35.0,
+      "unit": "percent",
+      "description": "Batas maksimum total diskon gabungan untuk menjaga margin operasional.",
+      "source_ref": "Kebijakan operasional simulasi tim (tidak ada di korpus)"
+    }
+  ],
   "transactions": [
     {
       "transaction_id": "TRX-NX-20261110-001",
       "client_name": "Kantin Institut Teknologi Del",
+      "client_tier": "institutional",
+      "is_expiring_priority": false,
       "order_date": "2026-11-10",
       "status": "DIPROSES",
       "items": [
@@ -204,6 +285,8 @@
     {
       "transaction_id": "TRX-NX-20261109-002",
       "client_name": "Katering RSUD Porsea",
+      "client_tier": "enterprise",
+      "is_expiring_priority": false,
       "order_date": "2026-11-09",
       "status": "SELESAI",
       "items": [
@@ -217,6 +300,8 @@
     {
       "transaction_id": "TRX-NX-20261111-003",
       "client_name": "Dapur Sehat Toba",
+      "client_tier": "standard",
+      "is_expiring_priority": false,
       "order_date": "2026-11-11",
       "status": "MENUNGGU_VALIDASI_STOK",
       "items": [
