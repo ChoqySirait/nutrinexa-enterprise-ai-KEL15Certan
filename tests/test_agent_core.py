@@ -294,7 +294,8 @@ def test_react_self_correction_on_mcp_domain_and_type_errors():
     assert result.steps[1].observation["data"]["items"][0]["item_name"] == "Daging Ayam"
 
     assert result.steps[2].is_error is True
-    assert result.steps[2].observation["error_code"] == "MCP_PROTOCOL_ERROR"
+    assert result.steps[2].observation["error_code"] == "INVALID_ARGUMENTS"
+    assert result.steps[2].observation["error_category"] == "recoverable"
 
     assert result.steps[3].is_error is False
     assert result.steps[3].is_self_correction is True

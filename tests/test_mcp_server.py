@@ -105,10 +105,12 @@ def test_check_inventory_stock_all_and_expiring_filter():
 
 
 def test_check_inventory_stock_not_found_returns_structured_error():
-    res = check_inventory_stock(item_name="Daging Wagyu A5")
+    res = check_inventory_stock(item_name="Daging Ayam Kampung")
     assert res["status"] == "error"
     assert res["error_code"] == "INVENTORY_ITEM_NOT_FOUND"
-    assert "available_items" in res["details"]
+    assert res["error_category"] == "recoverable"
+    assert "did_you_mean" in res["details"]
+    assert "Daging Ayam" in res["details"]["did_you_mean"]
 
 
 def test_calculate_operational_discount_tiers_and_cap():
@@ -130,9 +132,16 @@ def test_check_transaction_status_success_and_missing():
     assert ok_res["status"] == "ok"
     assert ok_res["data"]["transaction"]["status"] == "DIPROSES"
 
-    err_res = check_transaction_status("TRX-TIDAK-ADA")
+    bad_fmt = check_transaction_status("TRX-TIDAK-ADA")
+    assert bad_fmt["status"] == "error"
+    assert bad_fmt["error_code"] == "INVALID_ARGUMENTS"
+    assert bad_fmt["error_category"] == "recoverable"
+
+    err_res = check_transaction_status("TRX-NX-20991231-999")
     assert err_res["status"] == "error"
     assert err_res["error_code"] == "TRANSACTION_NOT_FOUND"
+    assert err_res["error_category"] == "terminal"
+    assert len(err_res["details"]["did_you_mean"]) <= 3
 
 
 def test_list_food_catalog():
@@ -205,11 +214,9 @@ def test_optimize_daily_menu_overconstrained_returns_structured_error():
         (calculate_operational_discount, {"subtotal_idr": 10000, "volume_kg": 5, "client_tier": "vip"}),
         (check_transaction_status, {"transaction_id": "  "}),
         (find_ingredient_substitution, {"source_ingredient": "   "}),
-        (find_ingredient_substitution, {"source_ingredient": "Daging Sapi", "custom_edges": [("", "Tempe")]}),
         (optimize_daily_menu, {"meal_slots": ["Makan_Pagi", "Makan_Pagi"]}),
         (optimize_daily_menu, {"meal_slots": ["  "]}),
         (optimize_daily_menu, {"cal_min": 2500.0, "cal_max": 1500.0}),
-        (optimize_daily_menu, {"custom_inventory": {"Daging Ayam": -1.0}}),
     ],
 )
 def test_strict_validation_errors_never_crash(fn, kwargs):

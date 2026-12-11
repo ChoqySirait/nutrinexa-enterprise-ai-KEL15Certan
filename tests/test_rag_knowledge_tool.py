@@ -199,10 +199,13 @@ def test_hallucination_guard_enforces_ood_refusal_and_audits_citations():
             },
         )
     ]
-    with_citations = guard.post_answer_hook("Bahan alergen wajib diberi label.", accept_steps)
-    assert "Sumber Terverifikasi:" in with_citations
-    assert "[REG-BPOM-ALERGEN-2018 | REG-BPOM-ALERGEN-2018_p001_c0000]" in with_citations
-    assert guard.last_audit.appended_citations is True
+    # 2. Jawaban valid tanpa sitasi -> default auto_append_citations=False: beri peringatan eksplisit
+    flagged_missing = guard.post_answer_hook("Bahan alergen wajib diberi label.", accept_steps)
+    assert "Peringatan Verifikasi" in flagged_missing
+    assert guard.last_audit is not None
+    assert guard.last_audit.missing_citations is True
+    assert guard.last_audit.grounding_verified is False
+    assert guard.last_audit.appended_citations is False
 
     # 3. Sitasi palsu (tidak pernah diobservasi) -> diberi peringatan verifikasi
     flagged = guard.post_answer_hook(
@@ -436,6 +439,14 @@ def test_grounded_agent_in_domain_rag_plus_real_mcp_citations():
                     )
                 ]
             ),
+            # Citation repair 1x oleh agen karena jawaban awal belum menyertakan tag sitasi
+            _make_response(
+                [
+                    _make_part(
+                        text="Bahan dengan sisa masa simpan <= 2 hari wajib diprioritaskan berdasarkan stok dapur saat ini [SOP-INVENTORY-FEFO-2026 | SOP-INVENTORY-FEFO-2026_p001_c0000]."
+                    )
+                ]
+            ),
         ]
     )
 
@@ -453,9 +464,8 @@ def test_grounded_agent_in_domain_rag_plus_real_mcp_citations():
     assert result.steps[1].action_source == "mcp"
     assert result.steps[1].observation is not None
     assert result.steps[1].observation["status"] == "ok"
-    # Karena LLM belum menulis sitasi eksplisit, HallucinationGuard otomatis menyematkan Sumber Terverifikasi
-    assert "Sumber Terverifikasi:" in result.answer
+    assert result.metadata["citation_repairs_count"] == 1
     assert "SOP-INVENTORY-FEFO-2026" in result.answer
     assert "SOP-INVENTORY-FEFO-2026_p001_c0000" in result.answer
     assert guard.last_audit is not None
-    assert guard.last_audit.appended_citations is True
+    assert guard.last_audit.grounding_verified is True
