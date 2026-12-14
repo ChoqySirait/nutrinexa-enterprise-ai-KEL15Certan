@@ -238,9 +238,13 @@ class _ScriptedGenAIClient:
     def __init__(self, responses: list[Any]) -> None:
         self._responses = list(responses)
         self.models = SimpleNamespace(generate_content=self._generate_content)
+        self.aio = SimpleNamespace(models=SimpleNamespace(generate_content=self._agenerate_content))
 
     def _generate_content(self, **_kwargs: Any) -> Any:
         return self._responses.pop(0)
+
+    async def _agenerate_content(self, **kwargs: Any) -> Any:
+        return self._generate_content(**kwargs)
 
 
 def test_grounded_agent_end_to_end_with_rag_and_ood_guard():

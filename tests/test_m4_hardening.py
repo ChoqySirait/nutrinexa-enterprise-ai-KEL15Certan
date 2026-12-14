@@ -14,8 +14,13 @@ from typing import Any
 import pytest
 from fastmcp import Client
 
-from scripts.run_agent_eval import run_evaluation
-from src.agent_core import NutriNexaReActAgent, ThoughtStep
+from scripts.run_agent_eval import evaluate_run, run_evaluation
+from src.agent_core import (
+    AgentRunResult,
+    NutriNexaReActAgent,
+    ThoughtStep,
+    resolve_working_model,
+)
 from src.mcp_server import (
     _find_substitution_core,
     _optimize_menu_core,
@@ -70,13 +75,19 @@ def _make_response(
 class _ScriptedClient:
     def __init__(self, responses: list[Any]) -> None:
         self._items = list(responses)
+        self.calls: list[dict[str, Any]] = []
         self.models = SimpleNamespace(generate_content=self._generate_content)
+        self.aio = SimpleNamespace(models=SimpleNamespace(generate_content=self._agenerate_content))
 
-    def _generate_content(self, **_kwargs: Any) -> Any:
+    def _generate_content(self, **kwargs: Any) -> Any:
+        self.calls.append(dict(kwargs))
         nxt = self._items.pop(0)
         if isinstance(nxt, Exception):
             raise nxt
         return nxt
+
+    async def _agenerate_content(self, **kwargs: Any) -> Any:
+        return self._generate_content(**kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -529,3 +540,177 @@ def test_d2_run_agent_eval_dry_run_pipeline(tmp_path: Path):
     assert (tmp_path / "m4_agent_transcripts.jsonl").exists()
     assert (tmp_path / "transcripts" / "S01_run1.md").exists()
     assert (tmp_path / "transcripts" / "S10_run1.md").exists()
+
+
+# ---------------------------------------------------------------------------
+# Finalization Regressions: A3, B1-B5, C1-C2, D
+# ---------------------------------------------------------------------------
+
+
+def test_a3_mcp_cross_field_validation_json_serializable_and_ecma_regex():
+    async def _run():
+        async with Client(mcp) as client:
+            # 1. optimize_daily_menu(cal_min=3000, cal_max=1000) -> bukan protocol error, payload lolos json.dumps
+            res = await client.call_tool(
+                "optimize_daily_menu",
+                {"cal_min": 3000.0, "cal_max": 1000.0},
+                raise_on_error=False,
+            )
+            assert res.is_error is False
+            payload = json.loads(res.content[0].text)
+            assert payload["status"] == "error"
+            assert payload["error_code"] == "INVALID_ARGUMENTS"
+            assert payload["error_category"] == "recoverable"
+            assert json.dumps(payload)
+
+            # 2. Skema check_transaction_status tidak mengandung (?i), tetapi huruf kecil tetap diterima
+            tools = {t.name: t for t in await client.list_tools()}
+            trx_schema_str = json.dumps(tools["check_transaction_status"].input_schema)
+            assert "(?i)" not in trx_schema_str
+
+            ok_res = await client.call_tool(
+                "check_transaction_status",
+                {"transaction_id": "trx-nx-20261111-003"},
+                raise_on_error=False,
+            )
+            assert ok_res.is_error is False
+            ok_payload = json.loads(ok_res.content[0].text)
+            assert ok_payload["status"] == "ok"
+            assert ok_payload["data"]["transaction"]["transaction_id"] == "TRX-NX-20261111-003"
+
+    asyncio.run(_run())
+
+
+def test_b1_b2_b5_404_sticky_fallback_and_served_model_tracking():
+    err_404 = RuntimeError("404 NOT_FOUND: models/gemini-2.5-flash is unavailable")
+    err_404.code = 404  # type: ignore[attr-defined]
+
+    client = _ScriptedClient(
+        [
+            err_404,
+            _make_response([_make_part(text="Jawaban pertama dari model fallback.")]),
+            _make_response([_make_part(text="Jawaban kedua langsung memakai model fallback.")]),
+        ]
+    )
+    agent = NutriNexaReActAgent(
+        genai_client=client,
+        model_name="gemini-2.5-flash",
+        fallback_models=("gemini-3.5-flash-lite",),
+        model_retry_attempts=3,
+        retry_base_delay_seconds=0.01,
+    )
+
+    res1 = agent.run("Pertanyaan 1")
+    assert res1.terminated_reason == "final_answer"
+    assert res1.model_requested == "gemini-2.5-flash"
+    assert res1.model_name == "gemini-3.5-flash-lite"
+    assert res1.metadata["models_used"] == ["gemini-3.5-flash-lite"]
+    assert res1.steps[0].model_used == "gemini-3.5-flash-lite"
+
+    # Panggilan kedua pada instance yang sama tidak mencoba gemini-2.5-flash lagi (sticky 404)
+    res2 = agent.run("Pertanyaan 2")
+    assert res2.terminated_reason == "final_answer"
+    called_models = [c["model"] for c in client.calls]
+    assert called_models == ["gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]
+
+
+def test_b1_fatal_400_403_no_retry_and_served_model_none():
+    err_403 = RuntimeError("403 PERMISSION_DENIED: API key invalid")
+    err_403.code = 403  # type: ignore[attr-defined]
+
+    client = _ScriptedClient([err_403, _make_response([_make_part(text="Tidak boleh terpanggil")])])
+    agent = NutriNexaReActAgent(
+        genai_client=client,
+        model_name="gemini-2.5-flash",
+        fallback_models=("gemini-3.5-flash-lite",),
+        model_retry_attempts=4,
+        retry_base_delay_seconds=0.01,
+    )
+    res = agent.run("Tes error fatal")
+    assert res.terminated_reason == "model_error"
+    assert len(client.calls) == 1  # Tidak ada retry pada galat fatal
+    assert res.model_name is None
+    assert res.model_requested == "gemini-2.5-flash"
+    assert res.metadata["models_used"] == []
+    assert res.steps[0].model_used is None
+
+
+def test_b3_timeout_cancels_aio_call():
+    class _SlowAioClient:
+        def __init__(self) -> None:
+            self.aio = SimpleNamespace(models=SimpleNamespace(generate_content=self._slow))
+
+        async def _slow(self, **_kwargs: Any) -> Any:
+            await asyncio.sleep(2.0)
+            return _make_response([_make_part(text="Terlambat")])
+
+    agent = NutriNexaReActAgent(
+        genai_client=_SlowAioClient(),
+        model_retry_attempts=1,
+        request_timeout_seconds=0.05,
+    )
+    res = agent.run("Tes timeout aio")
+    assert res.terminated_reason == "model_error"
+    assert res.model_name is None
+
+
+def test_b4_adaptive_thinking_config_for_gemini_25_and_3():
+    agent = NutriNexaReActAgent(genai_client=_ScriptedClient([]), thinking_budget=1024)
+    cfg_25 = agent._build_generate_config([], model_name="gemini-2.5-flash")
+    assert cfg_25.thinking_config is not None
+    assert cfg_25.thinking_config.thinking_budget == 1024
+    assert cfg_25.thinking_config.thinking_level is None
+    assert cfg_25.temperature == 0.2
+
+    cfg_3 = agent._build_generate_config([], model_name="gemini-3.5-flash-lite")
+    assert cfg_3.thinking_config is not None
+    assert cfg_3.thinking_config.thinking_budget is None
+    assert cfg_3.thinking_config.thinking_level is not None
+    assert cfg_3.temperature == 1.0
+
+
+def test_c1_c2_preflight_fallback_and_exit_code_2_and_grounding_false(tmp_path: Path):
+    err_404 = RuntimeError("404 NOT_FOUND")
+    err_404.code = 404  # type: ignore[attr-defined]
+
+    # 1. Preflight memilih model kedua jika pertama 404
+    pf_client = _ScriptedClient([err_404, _make_response([_make_part(text="pong")])])
+    pf = resolve_working_model(
+        model_name="gemini-2.5-flash",
+        fallback_models=("gemini-3.5-flash-lite",),
+        genai_client=pf_client,
+    )
+    assert pf.selected_model == "gemini-3.5-flash-lite"
+    assert len(pf.rejected_models) == 1
+    assert pf.rejected_models[0]["category"] == "model_unavailable"
+
+    # 2. Preflight gagal semua -> run_evaluation keluar dengan SystemExit(2)
+    fail_client = _ScriptedClient([err_404])
+    args = SimpleNamespace(
+        scenarios=Path("data/evaluation/agent_scenarios.json"),
+        runs=1,
+        output_dir=tmp_path,
+        dry_run=False,
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        run_evaluation(args, preflight_client=fail_client)  # type: ignore[arg-type]
+    assert exc_info.value.code == 2
+
+    # 3. grounding_verified == False ketika terminated_reason == "model_error"
+    err_run = AgentRunResult(
+        query="test",
+        answer="Terjadi kegagalan model",
+        terminated_reason="model_error",
+        model_name=None,
+        model_requested="gemini-2.5-flash",
+    )
+    scenario = {
+        "scenario_id": "S01",
+        "required_tools": [],
+        "forbidden_tools": [],
+        "max_steps": 5,
+    }
+    passed, _failures, row = evaluate_run(scenario, err_run, audit=None)
+    assert passed is False
+    assert row["grounding_verified"] is False
+    assert row["model_name"] is None

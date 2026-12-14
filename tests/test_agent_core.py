@@ -53,6 +53,7 @@ class ScriptedGenAIClient:
         self._responses = list(responses)
         self.calls: list[dict[str, Any]] = []
         self.models = self
+        self.aio = SimpleNamespace(models=SimpleNamespace(generate_content=self._agenerate_content))
 
     def generate_content(self, *, model: str, contents: list[Any], config: Any) -> Any:
         self.calls.append({"model": model, "contents": list(contents), "config": config})
@@ -62,6 +63,9 @@ class ScriptedGenAIClient:
         if isinstance(next_item, Exception):
             raise next_item
         return next_item
+
+    async def _agenerate_content(self, *, model: str, contents: list[Any], config: Any) -> Any:
+        return self.generate_content(model=model, contents=contents, config=config)
 
 
 # ---------------------------------------------------------------------------
