@@ -6,6 +6,7 @@ Sistem NutriNexa mengintegrasikan subsistem cerdas modular:
 1. **Milestone T01 — Baseline A* Search Engine (`src/search_solver.py`):** Algoritma pencarian graf rute substitusi bahan pangan terhemat berdasarkan fungsi evaluasi biaya dan selisih nutrisi ($f(n) = g(n) + h(n)$).
 2. **Milestone T02 — CSP Optimization Engine (`src/csp_solver.py`):** Mesin pemecah batasan berbasis *Constraint Satisfaction Problem* (AC-3 Arc Consistency, Backtracking Search, MRV Heuristic, dan LCV Prioritas Zero-Waste) untuk menyusun alokasi menu yang patuh 100% pada inventaris, kalori, dan restriksi alergen.
 3. **Milestone T03 — Enterprise Knowledge Base Subsystem (`src/knowledge_base/`):** Subsistem pengetahuan modular berbasis pembersihan teks, word-aware chunking dengan kuota 512 token, dense embeddings asimetris (`intfloat/multilingual-e5-small`), penyimpanan vektor persisten ChromaDB, dan semantic retrieval dengan perankingan kosinus, penyaringan ambang batas, serta diversifikasi MMR.
+4. **Milestone T04 — Orkestrasi Agen Cerdas ReAct + RAG + MCP (`src/agent_core.py`, `src/mcp_server.py`, `src/rag_knowledge_tool.py`):** Agen ReAct berbasis `google-genai` yang terhubung ke server FastMCP read-only (SQLite + A* Search + CSP Solver) dan ChromaDB RAG dengan audit sitasi berbasis manifest, citation repair, serta verifikasi klaim angka.
 
 ---
 
@@ -106,7 +107,7 @@ Proyek menggunakan PyTorch versi CPU secara eksplisit untuk efisiensi RAM/VRAM:
 uv sync
 ```
 
-### 2. Menjalankan Seluruh Unit Test (72 Pengujian)
+### 2. Menjalankan Seluruh Unit Test
 ```bash
 uv run pytest -v
 ```
@@ -138,7 +139,7 @@ uv run python scripts/benchmark_retrieval.py
 
 ## 📊 Hasil Evaluasi Kuantitatif Benchmark (T03 Final)
 
-Evaluasi kuantitatif diuji pada 16 dokumen korpus terverifikasi (51 chunks terindeks via Config A: 150 kata / overlap 30 kata) dan 35 kueri evaluasi held-out (23 in-domain, 12 out-of-distribution) menggunakan skrip [`scripts/benchmark_retrieval.py`](file:///d:/Github/nutrinexa-enterprise-ai-KEL15Certan/scripts/benchmark_retrieval.py):
+Evaluasi kuantitatif diuji pada 16 dokumen korpus terverifikasi (51 chunks terindeks via Config A: 150 kata / overlap 30 kata) dan 35 kueri evaluasi held-out (23 in-domain, 12 out-of-distribution) menggunakan skrip [scripts/benchmark_retrieval.py](scripts/benchmark_retrieval.py):
 
 | Metrik Evaluasi | Target / Budget | Hasil Pengujian Riil | Status |
 | :--- | :--- | :--- | :--- |
@@ -162,6 +163,68 @@ Evaluasi kuantitatif diuji pada 16 dokumen korpus terverifikasi (51 chunks terin
 | **Warm Mean Latency** | $< 50\text{ ms}$ (CPU) | **31.45 ms** | PASS |
 | **Warm Median Latency (P50)** | $< 50\text{ ms}$ (CPU) | **30.29 ms** | PASS |
 | **Warm P95 Latency** | $< 100\text{ ms}$ (CPU) | **38.59 ms** | PASS |
+
+---
+
+## 🤖 Milestone 4 — Orkestrasi Agen Cerdas ReAct + RAG + MCP
+
+### Arsitektur Ringkas
+```text
+Pengguna ──▶ NutriNexaReActAgent (src/agent_core.py, google-genai async)
+                 ├──▶ FastMCP Client ──▶ NutriNexa-Operational-MCP (src/mcp_server.py, readOnlyHint=True)
+                 │                          ├── SQLite Read-Only (src/operations_db.py -> data/operational/nutrinexa_ops.db)
+                 │                          ├── A* Search (src/search_solver.py, T01)
+                 │                          └── CSP Solver (src/csp_solver.py, T02)
+                 └──▶ LocalToolSpec  ──▶ RAGKnowledgeTool (src/rag_knowledge_tool.py)
+                                            ├── ChromaDB + E5-small (T03)
+                                            └── HallucinationGuard (manifest citation, 1x citation repair, numeric check)
+```
+
+### Daftar 6 Alat Operasional FastMCP (`readOnlyHint=True`)
+| Nama Alat | Fungsi Utama | Sumber Data / Solver |
+| :--- | :--- | :--- |
+| `check_inventory_stock` | Cek stok bahan & filter mendekati kedaluwarsa (`expiry_warning_days`) + saran `did_you_mean` | SQLite `inventory`, `business_policies` |
+| `calculate_operational_discount` | Hitung diskon bertingkat (tier, volume, zero-waste, cap 35%) | SQLite `business_policies` |
+| `check_transaction_status` | Lacak status & rincian item transaksi berformat `TRX-NX-YYYYMMDD-NNN` | SQLite `transactions`, `transaction_items` |
+| `list_food_catalog` | Tampilkan katalog gizi/biaya bahan pangan beserta stok terkini | `DEFAULT_FOOD_CATALOG` + SQLite `inventory` |
+| `find_ingredient_substitution` | Rute substitusi bahan optimal + status stok tiap simpul jalur | A* Search (`src/search_solver.py`) + SQLite |
+| `optimize_daily_menu` | Susun menu harian bebas alergen, patuh kalori, dan prioritas FEFO | CSP Solver (`src/csp_solver.py`) + SQLite |
+
+### Setup `.env` & Pemilihan Model (`check -> preflight -> fallback`)
+1. Salin `.env.example` menjadi `.env`, lalu isi `GEMINI_API_KEY`:
+   ```bash
+   cp .env.example .env
+   ```
+2. Periksa model Flash yang tersedia untuk API key Anda:
+   ```bash
+   uv run python scripts/check_gemini_models.py
+   ```
+3. Model utama tetap `GEMINI_MODEL=gemini-2.5-flash`. Apabila `gemini-2.5-flash` mengembalikan `404 NOT_FOUND` pada akun baru, isi `GEMINI_FALLBACK_MODELS` di `.env` dengan model Flash yang muncul dari `check_gemini_models.py`.
+4. Skrip `run_agent.py` dan `run_agent_eval.py` otomatis menjalankan **model preflight** (`resolve_working_model`) sebelum eksekusi serta menerapkan *sticky fallback* bila model utama tidak tersedia.
+
+### Perintah Operasional & Evaluasi M4
+```bash
+# 1. Bangun database SQLite operasional dari seed JSON
+uv run python scripts/seed_operations_db.py
+
+# 2. Uji ketahanan 14 kasus protokol MCP
+uv run python scripts/probe_mcp_robustness.py
+
+# 3. Jalankan agen untuk satu pertanyaan (CLI)
+uv run python scripts/run_agent.py "Bahan apa saja yang mendekati kedaluwarsa?"
+
+# 4. Jalankan evaluasi 10 skenario (mode dry-run tanpa API / mode live dengan API)
+uv run python scripts/run_agent_eval.py --dry-run --runs 1
+uv run python scripts/run_agent_eval.py --runs 3 --delay-between-runs 5
+```
+
+### Lokasi Artefak Laporan (`reports/`)
+- `reports/mcp_robustness_probe.json` — Hasil uji ketahanan 14 kasus FastMCP & audit konsistensi transaksi.
+- `reports/m4_agent_eval_summary.json` — Ringkasan metrik evaluasi M4, preflight model, & model yang melayani.
+- `reports/m4_agent_eval_raw.csv` — Log per-eksekusi skenario (pass/fail, langkah, latensi, token, sitasi, grounding).
+- `reports/m4_agent_transcripts.jsonl` — Rekaman JSONL seluruh langkah Thought–Action–Observation.
+- `reports/transcripts/SXX_run1.md` — Transkrip run pertama tiap skenario yang mudah dibaca.
+- `reports/archive/2026-12-12_gemini-2.5-flash_404/` — Arsip bukti kegagalan awal `gemini-2.5-flash` (404 NOT_FOUND).
 
 ---
 
