@@ -19,6 +19,8 @@ import csv
 import json
 import os
 import sys
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -31,7 +33,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
-from src.agent_core import AgentRunResult
+from src.agent_core import AgentRunResult, ModelPreflightResult, resolve_working_model
 from src.knowledge_base.schemas import RetrievalResult
 from src.rag_knowledge_tool import HallucinationGuard, create_grounded_nutrinexa_agent
 
@@ -69,6 +71,18 @@ def parse_args() -> argparse.Namespace:
         "--dry-run",
         action="store_true",
         help="Jalankan menggunakan klien scripted (tanpa API key) untuk verifikasi pipeline.",
+    )
+    parser.add_argument(
+        "--max-consecutive-model-errors",
+        type=int,
+        default=3,
+        help="Hentikan evaluasi dini bila terjadi galat model berturut-turut sejumlah N (default: 3).",
+    )
+    parser.add_argument(
+        "--delay-between-runs",
+        type=float,
+        default=0.0,
+        help="Jeda detik antar eksekusi run untuk menghormati batas RPM (default: 0).",
     )
     return parser.parse_args()
 
@@ -200,11 +214,15 @@ class _DryRunGenAIClient:
     def __init__(self, responses: list[Any]) -> None:
         self._responses = list(responses)
         self.models = SimpleNamespace(generate_content=self._generate_content)
+        self.aio = SimpleNamespace(models=SimpleNamespace(generate_content=self._agenerate_content))
 
     def _generate_content(self, **_kwargs: Any) -> Any:
         if not self._responses:
             return _make_dry_resp(answer="Selesai.")
         return self._responses.pop(0)
+
+    async def _agenerate_content(self, **kwargs: Any) -> Any:
+        return self._generate_content(**kwargs)
 
 
 def _build_dry_run_responses(scenario_id: str) -> list[Any]:
@@ -394,6 +412,9 @@ def evaluate_run(
         if not has_refusal_signal:
             failures.append("Skenario mewajibkan penolakan aman/laporan jujur, tetapi tidak terdeteksi pada jawaban.")
 
+    if result.terminated_reason == "model_error" or not (result.answer or "").strip():
+        grounding_verified = False
+
     if result.terminated_reason == "model_error":
         failures.append(f"Eksekusi berhenti karena model_error: {result.answer}")
 
@@ -420,7 +441,31 @@ def evaluate_run(
     return len(failures) == 0, failures, row
 
 
-def run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
+def run_evaluation(
+    args: argparse.Namespace,
+    *,
+    preflight_client: Any | None = None,
+) -> dict[str, Any]:
+    started_at = datetime.now(UTC).isoformat()
+
+    if args.dry_run:
+        preflight = ModelPreflightResult(
+            selected_model="dry-run-scripted",
+            requested_models=["dry-run-scripted"],
+            rejected_models=[],
+        )
+    else:
+        preflight = resolve_working_model(genai_client=preflight_client)
+        if preflight.selected_model is None:
+            print("ERROR: Preflight model gagal — tidak ada model Gemini yang tersedia.", file=sys.stderr)
+            for rej in preflight.rejected_models:
+                print(f"  - {rej['model']} [{rej['category']}]: {rej['reason']}", file=sys.stderr)
+            raise SystemExit(2)
+        print(
+            f"[Preflight] Model dipilih: {preflight.selected_model} "
+            f"(diminta: {preflight.requested_models})"
+        )
+
     with args.scenarios.open("r", encoding="utf-8") as fh:
         payload = json.load(fh)
     scenarios = payload.get("scenarios", [])
@@ -436,8 +481,17 @@ def run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
 
     all_rows: list[dict[str, Any]] = []
     per_scenario_stats: dict[str, dict[str, Any]] = {}
+    max_consec_errors = max(1, int(getattr(args, "max_consecutive_model_errors", 3)))
+    delay_sec = max(0.0, float(getattr(args, "delay_between_runs", 0.0)))
+    consecutive_model_errors = 0
+    aborted_early = False
+
+    total_expected_runs = len(scenarios) * args.runs
+    completed_runs = 0
 
     for scenario in scenarios:
+        if aborted_early:
+            break
         sid = scenario["scenario_id"]
         s_rows: list[dict[str, Any]] = []
 
@@ -453,6 +507,7 @@ def run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
             else:
                 agent = create_grounded_nutrinexa_agent(
                     guard=guard,
+                    model_name=preflight.selected_model,
                     max_steps=int(scenario.get("max_steps", 8)),
                 )
 
@@ -463,6 +518,12 @@ def run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
             row["run_index"] = run_idx
             all_rows.append(row)
             s_rows.append(row)
+            completed_runs += 1
+
+            if result.terminated_reason == "model_error":
+                consecutive_model_errors += 1
+            else:
+                consecutive_model_errors = 0
 
             if run_idx == 1:
                 md_path = transcripts_dir / f"{sid}_run1.md"
@@ -475,20 +536,39 @@ def run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
                 )
                 md_path.write_text(md_content, encoding="utf-8")
 
-        pass_count = sum(1 for r in s_rows if r["passed"])
-        per_scenario_stats[sid] = {
-            "title": scenario["title"],
-            "runs": args.runs,
-            "passed": pass_count,
-            "pass_rate": round(pass_count / args.runs, 4),
-            "avg_steps": round(sum(r["steps_count"] for r in s_rows) / args.runs, 2),
-            "avg_latency_ms": round(sum(r["latency_ms"] for r in s_rows) / args.runs, 2),
-        }
+            if consecutive_model_errors >= max_consec_errors:
+                aborted_early = True
+                print(
+                    f"BERHENTI DINI: Terjadi {consecutive_model_errors} galat model berturut-turut.",
+                    file=sys.stderr,
+                )
+                break
 
+            if delay_sec > 0 and completed_runs < total_expected_runs:
+                time.sleep(delay_sec)
+
+        if s_rows:
+            pass_count = sum(1 for r in s_rows if r["passed"])
+            per_scenario_stats[sid] = {
+                "title": scenario["title"],
+                "runs": len(s_rows),
+                "passed": pass_count,
+                "pass_rate": round(pass_count / len(s_rows), 4),
+                "avg_steps": round(sum(r["steps_count"] for r in s_rows) / len(s_rows), 2),
+                "avg_latency_ms": round(sum(r["latency_ms"] for r in s_rows) / len(s_rows), 2),
+            }
+
+    finished_at = datetime.now(UTC).isoformat()
     total_runs = len(all_rows)
     total_passed = sum(1 for r in all_rows if r["passed"])
+    served_models = sorted({str(r["model_name"]) for r in all_rows if r.get("model_name")})
+
     summary = {
         "mode": "dry_run" if args.dry_run else "live",
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "aborted_early": aborted_early,
+        "model_preflight": preflight.to_dict(),
         "runs_per_scenario": args.runs,
         "total_scenarios": len(scenarios),
         "total_runs": total_runs,
@@ -501,7 +581,7 @@ def run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
         "total_self_correction_succeeded": sum(r["self_correction_succeeded"] for r in all_rows),
         "total_redundant_calls_blocked": sum(r["redundant_calls_blocked"] for r in all_rows),
         "total_citation_repairs": sum(r["citation_repairs_count"] for r in all_rows),
-        "models_used": sorted({r["model_name"] for r in all_rows}),
+        "models_used": served_models,
         "per_scenario": per_scenario_stats,
     }
 
