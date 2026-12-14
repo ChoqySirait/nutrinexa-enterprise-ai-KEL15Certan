@@ -205,7 +205,8 @@ class AgentRunResult:
     tool_calls_count: int = 0
     self_corrections_count: int = 0
     terminated_reason: Literal["final_answer", "max_steps_reached", "loop_detected", "model_error"] = "final_answer"
-    model_name: str = DEFAULT_MODEL_NAME
+    model_name: str | None = DEFAULT_MODEL_NAME
+    model_requested: str | None = None
     total_latency_ms: float = 0.0
     metadata: dict[str, Any] = field(default_factory=dict)
     conversation_history: list[Any] = field(default_factory=list, repr=False)
@@ -216,6 +217,7 @@ class AgentRunResult:
             "answer": self.answer,
             "terminated_reason": self.terminated_reason,
             "model_name": self.model_name,
+            "model_requested": self.model_requested,
             "tool_calls_count": self.tool_calls_count,
             "self_corrections_count": self.self_corrections_count,
             "total_latency_ms": round(self.total_latency_ms, 2),
@@ -525,6 +527,7 @@ class NutriNexaReActAgent:
         self.mcp_target = mcp_target if mcp_target is not None else _resolve_default_mcp_target()
         self.model_name = resolved_model
         self.fallback_models = resolved_fallbacks
+        self._unavailable_models: set[str] = set()
         self.api_key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
         self._genai_client = genai_client
         self.max_steps = max_steps
@@ -575,23 +578,53 @@ class NutriNexaReActAgent:
         self,
         declarations: list[types.FunctionDeclaration],
         *,
+        model_name: str | None = None,
         disable_tools: bool = False,
     ) -> types.GenerateContentConfig:
+        """
+        Membangun GenerateContentConfig adaptif berdasarkan keluarga model Gemini:
+        - Gemini 2.5 (`gemini-2.5*`): memakai `thinking_budget`, `include_thoughts`, dan `temperature` (default 0.2).
+        - Gemini 3.x (`gemini-3*`): memakai `thinking_level` (bukan `thinking_budget`), `include_thoughts`,
+          serta `temperature=1.0` sesuai rekomendasi stabilitas penalaran Gemini 3.x bila `temperature`
+          masih pada nilai default 0.2.
+        - Model lain (mis. 2.0/1.5): tidak mengirim `thinking_config`.
+        - Seluruh `candidate.content` tetap dipertahankan di riwayat percakapan agar *thought signature*
+          pada function calling multi-langkah tetap valid.
+        """
+        target_model = (model_name or self.model_name).lower()
+        is_gemini_3 = "gemini-3" in target_model
+        is_gemini_25 = "gemini-2.5" in target_model
+
+        effective_temp = 1.0 if (is_gemini_3 and self.temperature == 0.2) else self.temperature
         config_kwargs: dict[str, Any] = {
             "system_instruction": self.system_instruction,
-            "temperature": self.temperature,
+            "temperature": effective_temp,
             "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
         }
         if not disable_tools and declarations:
             config_kwargs["tools"] = [types.Tool(function_declarations=declarations)]
 
-        if self.include_thoughts:
-            thinking_kwargs: dict[str, Any] = {"include_thoughts": True}
+        if is_gemini_3:
+            thinking_kwargs: dict[str, Any] = {}
+            if self.include_thoughts:
+                thinking_kwargs["include_thoughts"] = True
+            if self.thinking_budget is not None:
+                if self.thinking_budget == 0:
+                    thinking_kwargs["thinking_level"] = types.ThinkingLevel.MINIMAL
+                elif self.thinking_budget <= 1024:
+                    thinking_kwargs["thinking_level"] = types.ThinkingLevel.LOW
+                else:
+                    thinking_kwargs["thinking_level"] = types.ThinkingLevel.MEDIUM
+            if thinking_kwargs:
+                config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
+        elif is_gemini_25:
+            thinking_kwargs = {}
+            if self.include_thoughts:
+                thinking_kwargs["include_thoughts"] = True
             if self.thinking_budget is not None:
                 thinking_kwargs["thinking_budget"] = self.thinking_budget
-            config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
-        elif self.thinking_budget is not None:
-            config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=self.thinking_budget)
+            if thinking_kwargs:
+                config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
 
         return types.GenerateContentConfig(**config_kwargs)
 
@@ -627,6 +660,27 @@ class NutriNexaReActAgent:
         return code == 404 or status == "NOT_FOUND" or "404 NOT_FOUND" in msg
 
     @staticmethod
+    def _is_fatal_model_error(exc: Exception) -> bool:
+        code = getattr(exc, "code", None)
+        if code in {400, 401, 403}:
+            return True
+        status = str(getattr(exc, "status", "") or "").upper()
+        if status in {"INVALID_ARGUMENT", "UNAUTHENTICATED", "PERMISSION_DENIED"}:
+            return True
+        msg = str(exc).upper()
+        return any(
+            tok in msg
+            for tok in (
+                "400 INVALID_ARGUMENT",
+                "INVALID_ARGUMENT",
+                "401 UNAUTHENTICATED",
+                "403 PERMISSION_DENIED",
+                "API_KEY_INVALID",
+                "API KEY NOT VALID",
+            )
+        )
+
+    @staticmethod
     def _is_transient_transport_error(exc: Exception) -> bool:
         if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
             return True
@@ -648,6 +702,17 @@ class NutriNexaReActAgent:
             )
         )
 
+    @classmethod
+    def classify_model_error(cls, exc: Exception) -> Literal["model_unavailable", "fatal", "transient"]:
+        """Mengklasifikasikan galat pemanggilan model menjadi model_unavailable, fatal, atau transient."""
+        if cls._is_model_not_found_error(exc):
+            return "model_unavailable"
+        if cls._is_fatal_model_error(exc):
+            return "fatal"
+        if cls._is_transient_transport_error(exc):
+            return "transient"
+        return "fatal"
+
     async def _call_gemini(
         self,
         contents: list[Any],
@@ -656,18 +721,26 @@ class NutriNexaReActAgent:
         disable_tools: bool = False,
         active_model: str | None = None,
     ) -> tuple[Any, str]:
-        config = self._build_generate_config(declarations, disable_tools=disable_tools)
         client = self.genai_client
         primary = active_model or self.model_name
-        candidate_models = [primary, *(m for m in self.fallback_models if m != primary)]
+        raw_candidates = [primary, *(m for m in self.fallback_models if m != primary)]
+        candidate_models = [m for m in raw_candidates if m not in self._unavailable_models]
+        if not candidate_models:
+            raise AgentExecutionError(
+                f"Seluruh model kandidat ({', '.join(raw_candidates)}) tidak tersedia (404 NOT_FOUND)."
+            )
 
         last_exc: Exception | None = None
         for idx, model_candidate in enumerate(candidate_models):
+            config = self._build_generate_config(
+                declarations,
+                model_name=model_candidate,
+                disable_tools=disable_tools,
+            )
             for attempt in range(1, self.model_retry_attempts + 1):
                 try:
                     response = await asyncio.wait_for(
-                        asyncio.to_thread(
-                            client.models.generate_content,
+                        client.aio.models.generate_content(
                             model=model_candidate,
                             contents=contents,
                             config=config,
@@ -677,15 +750,28 @@ class NutriNexaReActAgent:
                     return response, model_candidate
                 except Exception as exc:
                     last_exc = exc
+                    err_kind = self.classify_model_error(exc)
                     has_next_model = idx + 1 < len(candidate_models)
-                    if self._is_model_not_found_error(exc) and has_next_model:
-                        logger.warning(
-                            "Model '%s' tidak tersedia (404 NOT_FOUND); beralih ke model fallback '%s'.",
-                            model_candidate,
-                            candidate_models[idx + 1],
-                        )
-                        break
-                    if self._is_transient_transport_error(exc) and attempt < self.model_retry_attempts:
+
+                    if err_kind == "model_unavailable":
+                        if model_candidate not in self._unavailable_models:
+                            self._unavailable_models.add(model_candidate)
+                            logger.warning(
+                                "Model '%s' tidak tersedia (404 NOT_FOUND) dan ditandai tidak tersedia.",
+                                model_candidate,
+                            )
+                        if has_next_model:
+                            logger.warning("Beralih ke model fallback '%s'.", candidate_models[idx + 1])
+                            break
+                        raise
+
+                    if err_kind == "fatal":
+                        raise AgentExecutionError(
+                            f"Galat fatal pada model '{model_candidate}' (tanpa retry; periksa API key, "
+                            f"izin akses, atau skema tool JSON): {exc}"
+                        ) from exc
+
+                    if err_kind == "transient" and attempt < self.model_retry_attempts:
                         hinted_delay = _extract_retry_delay_seconds(exc)
                         exp_delay = self.retry_base_delay_seconds * (2 ** (attempt - 1))
                         jitter = random.uniform(0.0, 0.5 * self.retry_base_delay_seconds)
@@ -874,7 +960,7 @@ class NutriNexaReActAgent:
             if answer_text:
                 contents.append(types.Content(role="model", parts=[types.Part.from_text(text=answer_text)]))
                 return answer_text, usage
-        except Exception as exc:  # noqa: BLE001 - fallback aman saat sintesis penutup gagal
+        except Exception as exc:  # noqa: BLE001 - preflight harus menangkap semua galat SDK/jaringan per kandidat model  # noqa: BLE001 - fallback aman saat sintesis penutup gagal
             logger.warning("Gagal menyintesis jawaban penutup saat %s: %s", reason, exc)
 
         fallback_text = (
@@ -913,10 +999,14 @@ class NutriNexaReActAgent:
         prior_calls: list[tuple[str, dict[str, Any], str]] = []
         pending_recoverable_tool: tuple[str, str] | None = None
         active_model = self.model_name
+        last_served_model: str | None = None
 
         def _record_model_and_usage(model_str: str, usage: dict[str, int] | None) -> None:
-            if model_str and model_str not in models_used:
-                models_used.append(model_str)
+            nonlocal last_served_model
+            if model_str:
+                last_served_model = model_str
+                if model_str not in models_used:
+                    models_used.append(model_str)
             if usage:
                 for k, v in usage.items():
                     usage_totals[k] = usage_totals.get(k, 0) + v
@@ -938,12 +1028,12 @@ class NutriNexaReActAgent:
                     )
                 except Exception as exc:
                     logger.exception("Kegagalan pemanggilan Gemini API pada step %d", step_idx)
-                    error_msg = f"Terjadi kegagalan saat menghubungi model LLM ({active_model}): {exc}"
+                    error_msg = f"Terjadi kegagalan saat menghubungi model LLM (diminta: {active_model}): {exc}"
                     err_step = ThoughtStep(
                         step_number=step_idx,
                         thought=f"Pemanggilan model gagal: {exc}",
                         is_error=True,
-                        model_used=active_model,
+                        model_used=None,
                         latency_ms=(time.perf_counter() - step_start) * 1000.0,
                     )
                     steps.append(err_step)
@@ -956,7 +1046,8 @@ class NutriNexaReActAgent:
                         tool_calls_count=tool_calls_count,
                         self_corrections_count=self_correction_succeeded,
                         terminated_reason="model_error",
-                        model_name=active_model,
+                        model_name=last_served_model,
+                        model_requested=self.model_name,
                         total_latency_ms=(time.perf_counter() - run_start) * 1000.0,
                         metadata={
                             "self_correction_triggered": self_correction_triggered,
@@ -1024,7 +1115,7 @@ class NutriNexaReActAgent:
                                 )
                                 steps.append(repair_step)
                                 self._emit_step(repair_step)
-                            except Exception as exc:  # noqa: BLE001 - fallback ke post_answer_hook
+                            except Exception as exc:  # noqa: BLE001 - preflight harus menangkap semua galat SDK/jaringan per kandidat model  # noqa: BLE001 - fallback ke post_answer_hook
                                 logger.warning("Citation repair gagal: %s", exc)
 
                     if self.post_answer_hook is not None:
@@ -1054,7 +1145,8 @@ class NutriNexaReActAgent:
                         tool_calls_count=tool_calls_count,
                         self_corrections_count=self_correction_succeeded,
                         terminated_reason="final_answer",
-                        model_name=active_model,
+                        model_name=last_served_model,
+                        model_requested=self.model_name,
                         total_latency_ms=(time.perf_counter() - run_start) * 1000.0,
                         metadata={
                             "self_correction_triggered": self_correction_triggered,
@@ -1190,7 +1282,8 @@ class NutriNexaReActAgent:
                         tool_calls_count=tool_calls_count,
                         self_corrections_count=self_correction_succeeded,
                         terminated_reason="loop_detected",
-                        model_name=active_model,
+                        model_name=last_served_model,
+                        model_requested=self.model_name,
                         total_latency_ms=(time.perf_counter() - run_start) * 1000.0,
                         metadata={
                             "self_correction_triggered": self_correction_triggered,
@@ -1221,7 +1314,8 @@ class NutriNexaReActAgent:
                 tool_calls_count=tool_calls_count,
                 self_corrections_count=self_correction_succeeded,
                 terminated_reason="max_steps_reached",
-                model_name=active_model,
+                model_name=last_served_model,
+                model_requested=self.model_name,
                 total_latency_ms=(time.perf_counter() - run_start) * 1000.0,
                 metadata={
                     "self_correction_triggered": self_correction_triggered,
@@ -1249,3 +1343,105 @@ class NutriNexaReActAgent:
         with ThreadPoolExecutor(max_workers=1) as executor:
             future = executor.submit(asyncio.run, self.arun(query, conversation_history=conversation_history))
             return future.result()
+
+
+@dataclass(frozen=True)
+class ModelPreflightResult:
+    """Hasil pemeriksaan ketersediaan model Gemini sebelum menjalankan agen/evaluasi."""
+
+    selected_model: str | None
+    requested_models: list[str]
+    rejected_models: list[dict[str, str]]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "selected_model": self.selected_model,
+            "requested_models": list(self.requested_models),
+            "rejected_models": list(self.rejected_models),
+        }
+
+
+async def aresolve_working_model(
+    *,
+    model_name: str | None = None,
+    fallback_models: Sequence[str] | None = None,
+    api_key: str | None = None,
+    genai_client: Any | None = None,
+    timeout_seconds: float = 20.0,
+) -> ModelPreflightResult:
+    """
+    Menguji daftar kandidat `[GEMINI_MODEL, *GEMINI_FALLBACK_MODELS]` dengan permintaan minimal (`ping`)
+    dan mengembalikan model pertama yang berhasil beserta alasan model yang ditolak.
+    """
+    primary, fallbacks = resolve_model_config_from_env(model_name, fallback_models)
+    candidates = [primary, *fallbacks]
+
+    client = genai_client
+    if client is None:
+        resolved_key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        if not resolved_key:
+            return ModelPreflightResult(
+                selected_model=None,
+                requested_models=candidates,
+                rejected_models=[
+                    {
+                        "model": m,
+                        "category": "fatal",
+                        "reason": "GEMINI_API_KEY tidak ditemukan di environment/.env.",
+                    }
+                    for m in candidates
+                ],
+            )
+        client = genai.Client(
+            api_key=resolved_key,
+            http_options=types.HttpOptions(timeout=int(timeout_seconds * 1000)),
+        )
+
+    rejected: list[dict[str, str]] = []
+    ping_config = types.GenerateContentConfig(temperature=0.0, max_output_tokens=8)
+
+    for candidate in candidates:
+        try:
+            await asyncio.wait_for(
+                client.aio.models.generate_content(
+                    model=candidate,
+                    contents="ping",
+                    config=ping_config,
+                ),
+                timeout=timeout_seconds,
+            )
+            return ModelPreflightResult(
+                selected_model=candidate,
+                requested_models=candidates,
+                rejected_models=rejected,
+            )
+        except Exception as exc:  # noqa: BLE001 - preflight harus menangkap semua galat SDK/jaringan per kandidat model
+            category = NutriNexaReActAgent.classify_model_error(exc)
+            rejected.append(
+                {
+                    "model": candidate,
+                    "category": category,
+                    "reason": str(exc),
+                }
+            )
+            if category == "fatal":
+                # Galat fatal (401/403 API key tidak valid) berlaku untuk semua kandidat
+                break
+
+    return ModelPreflightResult(
+        selected_model=None,
+        requested_models=candidates,
+        rejected_models=rejected,
+    )
+
+
+def resolve_working_model(**kwargs: Any) -> ModelPreflightResult:
+    """Wrapper sinkron untuk `aresolve_working_model()`."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(aresolve_working_model(**kwargs))
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(asyncio.run, aresolve_working_model(**kwargs))
+        return future.result()
