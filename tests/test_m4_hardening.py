@@ -121,7 +121,7 @@ def test_mcp_list_tools_exposes_constraints_and_readonly_annotations():
             assert "exclusiveMinimum" in disc_props["subtotal_idr"]
             assert "description" in disc_props["volume_kg"]
 
-            # A2: custom_inventory & custom_edges must NOT be exposed in MCP tool schemas
+            # custom_inventory & custom_edges must NOT be exposed in MCP tool schemas
             assert "custom_edges" not in by_name["find_ingredient_substitution"].input_schema["properties"]
             assert "custom_inventory" not in by_name["optimize_daily_menu"].input_schema["properties"]
 
@@ -129,7 +129,7 @@ def test_mcp_list_tools_exposes_constraints_and_readonly_annotations():
 
 
 def test_mcp_protocol_rejects_unsafe_extra_keys_and_maps_invalid_arguments():
-    # A2 & A10: Mengirim custom_inventory, tipe salah, dan nilai di luar batas via protokol MCP
+    # Mengirim custom_inventory, tipe salah, dan nilai di luar batas via protokol MCP
     fake_client = _ScriptedClient(
         [
             _make_response(
@@ -279,14 +279,14 @@ def test_seed_transactions_and_policies_consistency(tmp_path: Path):
 
 
 def test_case_normalization_and_stock_aware_substitution(tmp_path: Path):
-    # A5: Case-insensitive & whitespace normalization
+    # Case-insensitive & whitespace normalization
     res_sub = find_ingredient_substitution(source_ingredient="  daging   sapi ")
     assert res_sub["status"] == "ok"
     assert res_sub["data"]["source_ingredient"] == "Daging Sapi"
     assert "path_stock_status" in res_sub["data"]
     assert res_sub["data"]["recommended_substitute_available"] is True
 
-    # A8: Jika recommended_substitute stoknya 0 -> tandai warning & sediakan available_alternative
+    # Jika recommended_substitute stoknya 0 -> tandai warning & sediakan available_alternative
     db_file = tmp_path / "ops_sub.db"
     seed_operations_database(DEFAULT_OPERATIONS_JSON_PATH, db_file)
     custom_inv = [
@@ -306,7 +306,7 @@ def test_case_normalization_and_stock_aware_substitution(tmp_path: Path):
     assert "stock_warning" in res_empty_rec["data"]
     assert res_empty_rec["data"]["available_alternative"] in {"Tempe", "Daging Ayam"}
 
-    # A6 & A7: Terminal vs recoverable error categories
+    # Terminal vs recoverable error categories
     trx_not_found = check_transaction_status("TRX-NX-20991231-999")
     assert trx_not_found["error_category"] == "terminal"
     assert len(trx_not_found["details"]["did_you_mean"]) <= 3
@@ -378,7 +378,7 @@ def test_agent_metrics_redundant_guard_parallel_trace_and_jsonl(tmp_path: Path):
     agent = NutriNexaReActAgent(genai_client=client)
     result = agent.run("Tes paralel, redudansi, dan terminal error")
 
-    # B5: Parallel group honesty
+    # Parallel group honesty
     assert result.steps[0].thought == "Cek stok dan katalog secara paralel."
     assert result.steps[1].thought is None
     assert result.steps[1].parallel_group == 1
@@ -386,16 +386,16 @@ def test_agent_metrics_redundant_guard_parallel_trace_and_jsonl(tmp_path: Path):
     assert "(bagian dari rencana Step 1)" in trace
     assert "... [truncated]" in trace
 
-    # B4: Redundant call blocked
+    # Redundant call blocked
     assert result.steps[2].observation["error_code"] == "REDUNDANT_CALL_BLOCKED"
     assert result.metadata["redundant_calls_blocked"] == 1
 
-    # B3: Terminal error NOT counted as self-correction succeeded
+    # Terminal error NOT counted as self-correction succeeded
     assert result.steps[3].observation["error_code"] == "TRANSACTION_NOT_FOUND"
     assert result.metadata["terminal_error_reported"] == 1
     assert result.metadata["self_correction_succeeded"] == 0
 
-    # B6: usage_metadata & save_jsonl
+    # usage_metadata & save_jsonl
     assert result.metadata["usage_metadata"]["total_token_count"] > 0
     jsonl_out = result.save_jsonl(tmp_path / "trace.jsonl")
     lines = jsonl_out.read_text(encoding="utf-8").strip().splitlines()
@@ -445,7 +445,7 @@ def test_tkpi_citation_regression_and_numeric_grounding():
     assert guard.last_audit.unverified_refs == []
     assert guard.last_audit.unsupported_numbers == []
 
-    # C3 invalid: angka karangan 45.2 gram tidak ada di chunk yang disitasi
+    # Angka karangan 45.2 gram tidak ada di chunk yang disitasi
     fabricated_num_answer = (
         "Daging sapi segar mengandung 45.2 gram protein per 100 gram "
         "[REF-PANGAN-TKPI-2019 | REF-PANGAN-TKPI-2019_p001_c0003]."

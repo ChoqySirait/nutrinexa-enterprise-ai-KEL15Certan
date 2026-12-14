@@ -231,3 +231,141 @@ def test_model_failure_returns_structured_result_without_raising():
     assert isinstance(res, AgentRunResult)
     assert res.terminated_reason == "model_error"
     assert res.model_name is None
+    assert not hasattr(svc, "last_audit")
+    assert res.metadata["grounding_audit"]["grounding_verified"] is False
+
+
+def test_per_run_audit_none_without_rag_and_step_finished_event():
+    events: list[AgentEvent] = []
+    client = _ScriptedAioClient(
+        [
+            _make_resp(
+                [
+                    _make_part(thought=True, text="Cek stok mendekati kedaluwarsa."),
+                    _make_part(
+                        function_call=SimpleNamespace(
+                            id="mcp-1", name="check_inventory_stock", args={"include_expiring_only": True}
+                        )
+                    ),
+                ]
+            ),
+            _make_resp([_make_part(text="Daging Ayam mendekati kedaluwarsa (SOP-INVENTORY-FEFO-2026 §1).")]),
+        ]
+    )
+    svc = NutriNexaAgentService(
+        retriever=_StubRet(),  # type: ignore[arg-type]
+        genai_client=client,
+    )
+    res = svc.run("Bahan mendekati kedaluwarsa?", on_event=events.append, use_preflight=False)
+
+    assert not hasattr(svc, "last_audit")
+    audit = res.metadata["grounding_audit"]
+    assert audit["grounding_verified"] is None
+    assert audit["verified_citations_count"] == 0
+    assert "SOP-INVENTORY-FEFO-2026" in audit["tool_references"]
+
+    # tool_references juga terisi dari policy_applied MCP
+    sources = res.metadata["sources"]
+    assert sources["cited"] == []
+    assert sources["retrieved_only"] == []
+    assert len(sources["tool_references"]) >= 1
+    assert sources["tool_references"][0]["policy_key"] == "expiry_warning_days"
+
+    step_finished_events = [ev for ev in events if ev.type == "step_finished"]
+    assert len(step_finished_events) >= 2
+    first_sf = step_finished_events[0].payload
+    assert first_sf["step_number"] == 1
+    assert first_sf["action_name"] == "check_inventory_stock"
+    assert first_sf["action_source"] == "mcp"
+    assert isinstance(first_sf["observation_summary"], str)
+    assert first_sf["is_error"] is False
+
+
+def test_structured_sources_split_cited_and_retrieved_only():
+    from src.knowledge_base.schemas import RetrievalResult
+
+    class _RagRet:
+        vector_store = _StubVS(10)
+        embedding_engine = SimpleNamespace(load_model=lambda: None)
+
+        def retrieve(self, **_kwargs: Any) -> list[RetrievalResult]:
+            return [
+                RetrievalResult(
+                    chunk_id="SOP-INVENTORY-FEFO-2026_p001_c0000",
+                    text="Bahan sisa umur simpan <= 3 hari wajib didahulukan (FEFO).",
+                    metadata={
+                        "source_id": "SOP-INVENTORY-FEFO-2026",
+                        "chunk_index": 0,
+                        "source_title": "SOP FEFO",
+                        "category": "inventory_management",
+                    },
+                    rank=1,
+                    distance=0.08,
+                    similarity=0.92,
+                ),
+                RetrievalResult(
+                    chunk_id="SOP-STORAGE-COLD-2026_p001_c0001",
+                    text="Suhu chiller dijaga antara 0 sampai 4 derajat Celsius.",
+                    metadata={
+                        "source_id": "SOP-STORAGE-COLD-2026",
+                        "chunk_index": 1,
+                        "source_title": "SOP Penyimpanan Dingin",
+                        "category": "food_storage",
+                    },
+                    rank=2,
+                    distance=0.12,
+                    similarity=0.88,
+                ),
+            ]
+
+    events: list[AgentEvent] = []
+    client = _ScriptedAioClient(
+        [
+            _make_resp(
+                [
+                    _make_part(thought=True, text="Cari aturan FEFO."),
+                    _make_part(
+                        function_call=SimpleNamespace(
+                            id="rag-1", name="retrieve_knowledge_base", args={"query": "aturan FEFO"}
+                        )
+                    ),
+                ]
+            ),
+            _make_resp(
+                [
+                    _make_part(
+                        text="Bahan sisa umur simpan <= 3 hari wajib didahulukan [SOP-INVENTORY-FEFO-2026 | SOP-INVENTORY-FEFO-2026_p001_c0000]."
+                    )
+                ]
+            ),
+        ]
+    )
+
+    svc = NutriNexaAgentService(retriever=_RagRet(), genai_client=client)  # type: ignore[arg-type]
+    res = svc.run("Aturan FEFO?", on_event=events.append, use_preflight=False)
+
+    assert res.metadata["grounding_audit"]["grounding_verified"] is True
+    assert res.metadata["grounding_audit"]["verified_citations_count"] == 1
+
+    sources = res.metadata["sources"]
+    assert len(sources["cited"]) == 1
+    assert sources["cited"][0]["chunk_id"] == "SOP-INVENTORY-FEFO-2026_p001_c0000"
+    assert sources["cited"][0]["decision"] == "accept"
+    assert len(sources["retrieved_only"]) == 1
+    assert sources["retrieved_only"][0]["chunk_id"] == "SOP-STORAGE-COLD-2026_p001_c0001"
+
+    answer_ready_ev = next(ev for ev in events if ev.type == "answer_ready")
+    assert answer_ready_ev.payload["sources"] == sources
+
+
+def test_internal_error_in_service_uses_internal_error_reason(monkeypatch: pytest.MonkeyPatch):
+    svc = NutriNexaAgentService(retriever=_StubRet(), genai_client=_ScriptedAioClient([]))  # type: ignore[arg-type]
+
+    def _boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("Unexpected wiring crash")
+
+    monkeypatch.setattr(svc, "build_agent", _boom)
+    res = svc.run("Tes galat internal", use_preflight=False)
+    assert res.terminated_reason == "internal_error"
+    assert res.model_name is None
+    assert res.metadata["grounding_audit"]["grounding_verified"] is False

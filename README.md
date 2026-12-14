@@ -236,7 +236,10 @@ Tabel hasil evaluasi live akan diperbarui langsung dari `reports/m4_agent_eval_s
 
 Seluruh akses antarmuka pengguna (termasuk dashboard pada milestone berikutnya) menggunakan satu fasad tunggal pada `src/agent_service.py` agar perakitan agen, MCP, RAG, dan audit sitasi terpusat:
 
-- **Fasad & Factory:** `NutriNexaAgentService` (atau helper `build_grounded_agent()`) merakit preflight model Gemini, `NutriNexaReActAgent`, klien `FastMCP`, `RAGKnowledgeTool` (ChromaDB), dan `HallucinationGuard`. Seluruh eksekusi `run()` / `arun()` menjamin tidak ada exception yang lolos ke pemanggil (kegagalan dikembalikan sebagai `AgentRunResult` terstruktur dengan `terminated_reason`).
+- **Fasad & Factory:** `NutriNexaAgentService` (atau helper `build_grounded_agent()`) merakit preflight model Gemini, `NutriNexaReActAgent`, klien `FastMCP`, `RAGKnowledgeTool` (ChromaDB), dan `HallucinationGuard`. Seluruh eksekusi `run()` / `arun()` menjamin tidak ada exception yang lolos ke pemanggil (kegagalan model berakhir dengan `terminated_reason="model_error"`, sedangkan galat internal tak terduga berakhir dengan `terminated_reason="internal_error"`).
+- **Audit & Sumber Per Run (`result.metadata`):**
+  - `result.metadata["grounding_audit"]`: berisi `grounding_verified` (`True`/`False` bila RAG dipakai, atau `None` bila tidak ada observasi RAG), `verified_citations_count`, `unverified_refs`, `unsupported_numbers`, `tool_references`, dan `citation_repair`.
+  - `result.metadata["sources"]`: berisi `cited` (chunk RAG yang disitasi), `retrieved_only` (chunk RAG yang diambil tetapi tidak disitasi), serta `tool_references` (rujukan `policy_applied` dari alat MCP). Setiap entri chunk memuat `index`, `source_id`, `chunk_id`, `title`, `category`, `similarity`, `decision`, dan `text_snippet`.
 - **`warm_up()` dan `health_check()`:**
   - `warm_up()` memuat model embedding sekali di awal agar kueri pertama responsif.
   - `health_check()` mengembalikan `ServiceHealthStatus` berisi `chroma_chunk_count`, `ops_db_ready`, `mcp_tool_count`, `mcp_tool_names`, `model_selected`, `models_rejected`, `api_key_present` (boolean), `ready`, dan `issues`.
@@ -249,9 +252,10 @@ Seluruh akses antarmuka pengguna (termasuk dashboard pada milestone berikutnya) 
 | `step_started` | `step_number` |
 | `tool_call_started` | `tool_name`, `source` (`mcp`/`rag`), `args` |
 | `tool_call_finished` | `tool_name`, `source`, `status`, `error_code`, `error_category`, `latency_ms` |
+| `step_finished` | `step_number`, `thought`, `action_name`, `action_source`, `observation_summary`, `is_error`, `error_category`, `is_self_correction`, `latency_ms`, `model_used` |
 | `self_correction` | `step_number`, `action_name`, `thought` |
-| `answer_ready` | `answer`, `terminated_reason` |
-| `audit_finished` | `grounding_verified`, `verified_citations_count`, `citation_repair` |
+| `answer_ready` | `answer`, `terminated_reason`, `sources` |
+| `audit_finished` | `grounding_verified`, `verified_citations_count`, `unverified_refs`, `unsupported_numbers`, `tool_references`, `citation_repair` |
 | `run_finished` | `terminated_reason`, `total_latency_ms`, `model_name` |
 
 ### Contoh Penggunaan Singkat

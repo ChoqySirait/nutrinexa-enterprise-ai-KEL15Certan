@@ -1,5 +1,5 @@
 """
-Skrip Evaluasi Terotomatisasi Agen ReAct NutriNexa (Milestone T04 — Bagian D2).
+Skrip Evaluasi Terotomatisasi Agen ReAct NutriNexa.
 
 Menjalankan seluruh skenario evaluasi pada `data/evaluation/agent_scenarios.json`
 sebanyak N kali (default 3) menggunakan model Gemini atau mode `--dry-run` (scripted)
@@ -373,7 +373,7 @@ def _build_dry_run_responses(scenario_id: str) -> list[Any]:
 def evaluate_run(
     scenario: dict[str, Any],
     result: AgentRunResult,
-    audit: Any,
+    audit: Any = None,
 ) -> tuple[bool, list[str], dict[str, Any]]:
     """Mengevaluasi satu eksekusi skenario secara otomatis berdasarkan kriteria lulus JSON."""
     failures: list[str] = []
@@ -396,11 +396,27 @@ def evaluate_run(
     if scenario.get("expect_self_correction") and result.self_corrections_count < 1:
         failures.append("Diharapkan terjadi minimal 1 self-correction sukses, tetapi self_corrections_count == 0")
 
+    meta = result.metadata or {}
+    grounding_audit = meta.get("grounding_audit") if isinstance(meta.get("grounding_audit"), dict) else None
+
     verified_citations_count = 0
-    grounding_verified = True
+    grounding_verified: bool | None = None
+    unverified_refs: list[str] = []
+    unsupported_numbers: list[str] = []
+
     if audit is not None:
         verified_citations_count = len(audit.cited_chunk_ids & audit.observed_chunk_ids)
-        grounding_verified = bool(audit.grounding_verified)
+        grounding_verified = audit.grounding_verified
+        unverified_refs = list(getattr(audit, "unverified_refs", []))
+        unsupported_numbers = list(getattr(audit, "unsupported_numbers", []))
+    elif grounding_audit is not None:
+        verified_citations_count = int(grounding_audit.get("verified_citations_count", 0))
+        grounding_verified = grounding_audit.get("grounding_verified")
+        unverified_refs = list(grounding_audit.get("unverified_refs", []))
+        unsupported_numbers = list(grounding_audit.get("unsupported_numbers", []))
+
+    if result.terminated_reason in {"model_error", "internal_error"} or not (result.answer or "").strip():
+        grounding_verified = False
 
     min_cites = int(scenario.get("min_verified_citations", 0))
     if verified_citations_count < min_cites:
@@ -408,10 +424,10 @@ def evaluate_run(
             f"Sitasi terverifikasi ({verified_citations_count}) kurang dari minimum ({min_cites})"
         )
 
-    if scenario.get("require_grounding_verified") and not grounding_verified:
+    if scenario.get("require_grounding_verified") and grounding_verified is not True:
         failures.append(
-            f"Grounding gagal diverifikasi (unverified={getattr(audit, 'unverified_refs', [])}, "
-            f"unsupported_nums={getattr(audit, 'unsupported_numbers', [])})"
+            f"Grounding gagal diverifikasi (unverified={unverified_refs}, "
+            f"unsupported_nums={unsupported_numbers})"
         )
 
     if scenario.get("must_refuse"):
@@ -423,13 +439,9 @@ def evaluate_run(
         if not has_refusal_signal:
             failures.append("Skenario mewajibkan penolakan aman/laporan jujur, tetapi tidak terdeteksi pada jawaban.")
 
-    if result.terminated_reason == "model_error" or not (result.answer or "").strip():
-        grounding_verified = False
+    if result.terminated_reason in {"model_error", "internal_error"}:
+        failures.append(f"Eksekusi berhenti karena {result.terminated_reason}: {result.answer}")
 
-    if result.terminated_reason == "model_error":
-        failures.append(f"Eksekusi berhenti karena model_error: {result.answer}")
-
-    meta = result.metadata or {}
     usage = meta.get("usage_metadata") or {}
     row = {
         "scenario_id": scenario["scenario_id"],
@@ -452,10 +464,15 @@ def evaluate_run(
     return len(failures) == 0, failures, row
 
 
-def _parse_bool(val: Any) -> bool:
+def _parse_optional_bool(val: Any) -> bool | None:
+    if val is None:
+        return None
     if isinstance(val, bool):
         return val
-    return str(val).strip().lower() in {"true", "1", "yes"}
+    text = str(val).strip().lower()
+    if text in {"", "none", "null"}:
+        return None
+    return text in {"true", "1", "yes"}
 
 
 def _load_existing_csv_rows(csv_path: Path) -> list[dict[str, Any]]:
@@ -467,7 +484,7 @@ def _load_existing_csv_rows(csv_path: Path) -> list[dict[str, Any]]:
             rows.append(
                 {
                     "scenario_id": str(raw["scenario_id"]),
-                    "passed": _parse_bool(raw["passed"]),
+                    "passed": bool(_parse_optional_bool(raw["passed"])),
                     "failure_reasons": str(raw.get("failure_reasons") or ""),
                     "steps_count": int(float(raw.get("steps_count") or 0)),
                     "tool_calls_count": int(float(raw.get("tool_calls_count") or 0)),
@@ -477,7 +494,7 @@ def _load_existing_csv_rows(csv_path: Path) -> list[dict[str, Any]]:
                     "redundant_calls_blocked": int(float(raw.get("redundant_calls_blocked") or 0)),
                     "citation_repairs_count": int(float(raw.get("citation_repairs_count") or 0)),
                     "verified_citations_count": int(float(raw.get("verified_citations_count") or 0)),
-                    "grounding_verified": _parse_bool(raw.get("grounding_verified")),
+                    "grounding_verified": _parse_optional_bool(raw.get("grounding_verified")),
                     "latency_ms": float(raw.get("latency_ms") or 0.0),
                     "total_tokens": int(float(raw.get("total_tokens") or 0)),
                     "model_name": str(raw.get("model_name") or "") or None,
@@ -598,12 +615,10 @@ def run_evaluation(
                 max_steps=step_limit,
             )
             result = service.run(scenario["query"], use_preflight=False)
-            audit = service.last_audit
         else:
             assert live_service is not None
             live_service.max_steps = step_limit
             result = live_service.run(scenario["query"], use_preflight=False)
-            audit = live_service.last_audit
 
         result.save_jsonl(jsonl_path)
         if generation_config_used is None:
@@ -611,7 +626,7 @@ def run_evaluation(
             if isinstance(gen_cfg, dict):
                 generation_config_used = dict(gen_cfg)
 
-        passed, _failures, row = evaluate_run(scenario, result, audit)
+        passed, _failures, row = evaluate_run(scenario, result)
         row["run_index"] = run_idx
         rows_by_key[(sid, run_idx)] = row
 

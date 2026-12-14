@@ -1,5 +1,5 @@
 """
-Skrip Pemeriksa Ketersediaan Model Gemini Flash (Milestone T04 — Bagian D3).
+Skrip Pemeriksa Ketersediaan Model Gemini Flash.
 
 Memanggil `client.models.list()` menggunakan `GEMINI_API_KEY` dari `.env` atau environment
 dan mencetak daftar model Gemini Flash yang tersedia untuk API key aktif.

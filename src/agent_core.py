@@ -203,7 +203,13 @@ class AgentRunResult:
     available_tools: list[str] = field(default_factory=list)
     tool_calls_count: int = 0
     self_corrections_count: int = 0
-    terminated_reason: Literal["final_answer", "max_steps_reached", "loop_detected", "model_error"] = "final_answer"
+    terminated_reason: Literal[
+        "final_answer",
+        "max_steps_reached",
+        "loop_detected",
+        "model_error",
+        "internal_error",
+    ] = "final_answer"
     model_name: str | None = DEFAULT_MODEL_NAME
     model_requested: str | None = None
     total_latency_ms: float = 0.0

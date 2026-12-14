@@ -1,5 +1,5 @@
 """
-Skrip Uji Ketahanan Server FastMCP NutriNexa (Milestone T04 — Bagian A4).
+Skrip Uji Ketahanan Server FastMCP NutriNexa.
 
 Menguji 14 skenario batas, validasi JSON ketat, injeksi SQL, parameter terlarang,
 konsistensi kebijakan transaksi SQLite, serta ketersediaan server pasca-uji

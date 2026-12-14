@@ -1,5 +1,5 @@
 """
-NutriNexa RAG Knowledge Tool, Grounded Citations & Hallucination Guard (Milestone T04 — Bagian 3).
+NutriNexa RAG Knowledge Tool, Grounded Citations & Hallucination Guard.
 
 Menghubungkan ChromaDB (hasil Milestone T03) ke dalam ekosistem agen ReAct sebagai
 tool pencarian pengetahuan (`retrieve_knowledge_base`), menjamin sitasi sumber yang
@@ -453,7 +453,7 @@ class GuardAuditSummary:
     unverified_refs: list[str] = field(default_factory=list)
     unsupported_numbers: list[str] = field(default_factory=list)
     missing_citations: bool = False
-    grounding_verified: bool = True
+    grounding_verified: bool | None = None
     mcp_succeeded: bool = False
     enforced_ood_refusal: bool = False
     citation_repair_requested: bool = False
@@ -644,11 +644,14 @@ class HallucinationGuard:
                         unsupported_numbers.append(num)
 
         summary.unsupported_numbers = unsupported_numbers
-        summary.grounding_verified = (
-            not summary.missing_citations
-            and not summary.unverified_refs
-            and not summary.unsupported_numbers
-        )
+        if not summary.rag_invoked:
+            summary.grounding_verified = None
+        else:
+            summary.grounding_verified = (
+                not summary.missing_citations
+                and not summary.unverified_refs
+                and not summary.unsupported_numbers
+            )
         return summary
 
     def build_citation_repair_prompt(self, answer: str, steps: list[ThoughtStep]) -> str | None:

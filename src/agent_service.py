@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import logging
 import os
 import sqlite3
@@ -113,6 +114,104 @@ class ServiceHealthStatus:
 EventCallback = Callable[[AgentEvent], Any]
 
 
+def _build_structured_sources(
+    steps: list[ThoughtStep],
+    audit: GuardAuditSummary | None,
+) -> dict[str, Any]:
+    """
+    Menyusun daftar sumber terstruktur dari seluruh langkah observasi RAG dan MCP:
+    - `cited`: chunk RAG yang disitasi pada jawaban akhir.
+    - `retrieved_only`: chunk RAG yang diambil tetapi tidak disitasi pada jawaban akhir.
+    - `tool_references`: rujukan kebijakan operasional (`policy_applied`) dari alat MCP.
+    """
+    cited_chunks = audit.cited_chunk_ids if audit else set()
+    cited_sources = audit.cited_source_ids if audit else set()
+
+    seen_chunks: set[str] = set()
+    cited_list: list[dict[str, Any]] = []
+    retrieved_only_list: list[dict[str, Any]] = []
+
+    seen_policy_keys: set[str] = set()
+    tool_references: list[dict[str, Any]] = []
+
+    for step in steps:
+        obs = step.observation
+        if not isinstance(obs, dict):
+            continue
+
+        if step.action_source == "rag" or step.action_name == "retrieve_knowledge_base":
+            decision = str(obs.get("decision") or "")
+            for item in obs.get("results") or []:
+                if not isinstance(item, dict):
+                    continue
+                chunk_id = str(item.get("chunk_id") or "").strip()
+                source_id = str(item.get("source_id") or "").strip()
+                if not chunk_id or chunk_id in seen_chunks:
+                    continue
+                seen_chunks.add(chunk_id)
+
+                raw_text = str(item.get("text") or "").strip()
+                snippet = raw_text[:240] + "..." if len(raw_text) > 240 else raw_text
+                is_cited = (chunk_id in cited_chunks) or (not cited_chunks and source_id in cited_sources)
+
+                entry: dict[str, Any] = {
+                    "index": 0,
+                    "source_id": source_id,
+                    "chunk_id": chunk_id,
+                    "title": str(item.get("source_title") or source_id),
+                    "category": str(item.get("category") or ""),
+                    "similarity": item.get("similarity"),
+                    "decision": decision,
+                    "text_snippet": snippet,
+                }
+                if is_cited:
+                    entry["index"] = len(cited_list) + 1
+                    cited_list.append(entry)
+                else:
+                    entry["index"] = len(retrieved_only_list) + 1
+                    retrieved_only_list.append(entry)
+
+        elif step.action_source == "mcp" and not step.is_error:
+            data_block = obs.get("data")
+            if isinstance(data_block, dict):
+                for pol in data_block.get("policy_applied") or []:
+                    if not isinstance(pol, dict):
+                        continue
+                    pol_key = str(pol.get("policy_key") or "")
+                    if pol_key and pol_key not in seen_policy_keys:
+                        seen_policy_keys.add(pol_key)
+                        tool_references.append(dict(pol))
+
+    return {
+        "cited": cited_list,
+        "retrieved_only": retrieved_only_list,
+        "tool_references": tool_references,
+    }
+
+
+def _build_grounding_audit_dict(
+    result: AgentRunResult,
+    audit: GuardAuditSummary | None,
+) -> dict[str, Any]:
+    """Menyusun ringkasan audit grounding per run untuk `result.metadata['grounding_audit']`."""
+    verified_count = len(audit.cited_chunk_ids & audit.observed_chunk_ids) if audit else 0
+    if result.terminated_reason in {"model_error", "internal_error"} or not (result.answer or "").strip():
+        grounding_verified: bool | None = False
+    elif audit is None or not audit.rag_invoked:
+        grounding_verified = None
+    else:
+        grounding_verified = audit.grounding_verified
+
+    return {
+        "grounding_verified": grounding_verified,
+        "verified_citations_count": verified_count,
+        "unverified_refs": list(audit.unverified_refs) if audit else [],
+        "unsupported_numbers": list(audit.unsupported_numbers) if audit else [],
+        "tool_references": sorted(audit.cited_tool_references) if audit else [],
+        "citation_repair": result.metadata.get("citation_repairs_count", 0) > 0,
+    }
+
+
 class NutriNexaAgentService:
     """
     Fasad tunggal backend agen NutriNexa untuk CLI, evaluasi, dan antarmuka pengguna.
@@ -165,7 +264,6 @@ class NutriNexaAgentService:
         )
         self.guard = guard or HallucinationGuard()
         self._preflight_result: ModelPreflightResult | None = None
-        self.last_audit: GuardAuditSummary | None = None
 
     def warm_up(self) -> bool:
         """Memuat model embedding sekali di awal agar kueri pertama lebih responsif."""
@@ -187,7 +285,6 @@ class NutriNexaAgentService:
         if not api_key_present:
             issues.append("API key Gemini belum dikonfigurasi (`GEMINI_API_KEY`).")
 
-        # 1. Periksa SQLite operasional
         ops_db_ready = False
         try:
             conn = get_readonly_connection(self.ops_db_path)
@@ -199,7 +296,6 @@ class NutriNexaAgentService:
         except (OperationsDBUnavailableError, sqlite3.Error, OSError) as exc:
             issues.append(f"Database operasional SQLite belum siap: {exc}")
 
-        # 2. Periksa ChromaDB
         chroma_chunk_count = 0
         try:
             chroma_chunk_count = int(self.rag_tool.retriever.vector_store.count())
@@ -208,7 +304,6 @@ class NutriNexaAgentService:
         except Exception as exc:  # noqa: BLE001 - tangkap error akses ChromaDB agar status terstruktur
             issues.append(f"ChromaDB gagal diakses: {exc}")
 
-        # 3. Periksa daftar tool FastMCP
         mcp_tool_names: list[str] = []
         try:
             async with Client(self.mcp_target) as client:
@@ -217,7 +312,6 @@ class NutriNexaAgentService:
         except Exception as exc:  # noqa: BLE001 - tangkap error koneksi MCP
             issues.append(f"Server FastMCP gagal dijangkau: {exc}")
 
-        # 4. Periksa model Gemini via preflight
         model_selected: str | None = None
         models_rejected: list[dict[str, str]] = []
         if run_preflight:
@@ -339,7 +433,8 @@ class NutriNexaAgentService:
     ) -> AgentRunResult:
         """
         Menjalankan satu siklus kueri pengguna secara aman dengan dukungan sesi multi-turn
-        dan hook event `on_event`. Tidak pernah melempar exception ke pemanggil.
+        dan hook event `on_event`. Audit dan sumber terstruktur dikembalikan per run pada
+        `result.metadata["grounding_audit"]` dan `result.metadata["sources"]`.
         """
         await self._emit_event(
             on_event,
@@ -350,6 +445,7 @@ class NutriNexaAgentService:
             },
         )
 
+        pending_tasks: set[asyncio.Task[Any]] = set()
         try:
             selected_model = self.model_name
             if use_preflight and self._genai_client is None:
@@ -364,7 +460,19 @@ class NutriNexaAgentService:
                         terminated_reason="model_error",
                         model_name=None,
                         model_requested=self.model_name,
-                        metadata={"model_preflight": preflight.to_dict(), "models_used": []},
+                        metadata={
+                            "model_preflight": preflight.to_dict(),
+                            "models_used": [],
+                            "grounding_audit": {
+                                "grounding_verified": False,
+                                "verified_citations_count": 0,
+                                "unverified_refs": [],
+                                "unsupported_numbers": [],
+                                "tool_references": [],
+                                "citation_repair": False,
+                            },
+                            "sources": {"cited": [], "retrieved_only": [], "tool_references": []},
+                        },
                     )
                     await self._emit_event(
                         on_event,
@@ -395,11 +503,37 @@ class NutriNexaAgentService:
                 try:
                     maybe_coro = on_event(event)
                     if inspect.isawaitable(maybe_coro):
-                        loop.create_task(maybe_coro)
+                        task = loop.create_task(maybe_coro)
+                        pending_tasks.add(task)
+                        task.add_done_callback(pending_tasks.discard)
                 except Exception as exc:  # noqa: BLE001 - isolasi galat callback
                     logger.warning("Callback `on_event` gagal pada event '%s': %s", event_type, exc)
 
             def _on_step(step: ThoughtStep) -> None:
+                obs_summary: str | None = None
+                if step.observation is not None:
+                    raw_obs = json.dumps(step.observation, ensure_ascii=False)
+                    obs_summary = raw_obs[:400] + "..." if len(raw_obs) > 400 else raw_obs
+                err_cat = (
+                    step.observation.get("error_category")
+                    if isinstance(step.observation, dict)
+                    else None
+                )
+                _schedule_event(
+                    "step_finished",
+                    {
+                        "step_number": step.step_number,
+                        "thought": step.thought,
+                        "action_name": step.action_name,
+                        "action_source": step.action_source,
+                        "observation_summary": obs_summary,
+                        "is_error": step.is_error,
+                        "error_category": err_cat,
+                        "is_self_correction": step.is_self_correction,
+                        "latency_ms": round(step.latency_ms, 2),
+                        "model_used": step.model_used,
+                    },
+                )
                 if step.is_self_correction:
                     _schedule_event(
                         "self_correction",
@@ -449,7 +583,16 @@ class NutriNexaAgentService:
             )
             history = list(session.history) if session is not None else None
             result = await agent.arun(query, conversation_history=history)
-            self.last_audit = active_guard.last_audit
+
+            if pending_tasks:
+                await asyncio.gather(*list(pending_tasks), return_exceptions=True)
+
+            audit = active_guard.last_audit
+            grounding_audit = _build_grounding_audit_dict(result, audit)
+            structured_sources = _build_structured_sources(result.steps, audit)
+
+            result.metadata["grounding_audit"] = grounding_audit
+            result.metadata["sources"] = structured_sources
 
             if session is not None and result.conversation_history:
                 session.history = list(result.conversation_history)
@@ -457,20 +600,13 @@ class NutriNexaAgentService:
             await self._emit_event(
                 on_event,
                 "answer_ready",
-                {"answer": result.answer, "terminated_reason": result.terminated_reason},
-            )
-
-            audit = active_guard.last_audit
-            verified_count = len(audit.cited_chunk_ids & audit.observed_chunk_ids) if audit else 0
-            await self._emit_event(
-                on_event,
-                "audit_finished",
                 {
-                    "grounding_verified": audit.grounding_verified if audit else True,
-                    "verified_citations_count": verified_count,
-                    "citation_repair": result.metadata.get("citation_repairs_count", 0) > 0,
+                    "answer": result.answer,
+                    "terminated_reason": result.terminated_reason,
+                    "sources": structured_sources,
                 },
             )
+            await self._emit_event(on_event, "audit_finished", grounding_audit)
             await self._emit_event(
                 on_event,
                 "run_finished",
@@ -483,13 +619,27 @@ class NutriNexaAgentService:
             return result
         except Exception as exc:
             logger.exception("Kegagalan tidak terduga pada NutriNexaAgentService.arun")
+            if pending_tasks:
+                await asyncio.gather(*list(pending_tasks), return_exceptions=True)
             err_result = AgentRunResult(
                 query=str(query or ""),
                 answer="Maaf, terjadi gangguan internal saat memproses permintaan Anda. Silakan coba lagi.",
-                terminated_reason="model_error",
+                terminated_reason="internal_error",
                 model_name=None,
                 model_requested=self.model_name,
-                metadata={"models_used": [], "internal_error": str(exc)},
+                metadata={
+                    "models_used": [],
+                    "internal_error": str(exc),
+                    "grounding_audit": {
+                        "grounding_verified": False,
+                        "verified_citations_count": 0,
+                        "unverified_refs": [],
+                        "unsupported_numbers": [],
+                        "tool_references": [],
+                        "citation_repair": False,
+                    },
+                    "sources": {"cited": [], "retrieved_only": [], "tool_references": []},
+                },
             )
             await self._emit_event(
                 on_event,
