@@ -116,7 +116,7 @@ class TransactionStatusInput(BaseModel):
     transaction_id: str = Field(
         min_length=19,
         max_length=19,
-        pattern=r"^(?i)TRX-NX-\d{8}-\d{3}$",
+        pattern=r"^[Tt][Rr][Xx]-[Nn][Xx]-\d{8}-\d{3}$",
         description="ID transaksi operasional NutriNexa berformat TRX-NX-YYYYMMDD-NNN (contoh: TRX-NX-20261110-001).",
     )
 
@@ -631,7 +631,7 @@ def check_inventory_stock(
             "Parameter input tidak valid.",
             error_category="recoverable",
             hint="Periksa tipe dan rentang nilai parameter sesuai `details.errors`.",
-            details={"errors": exc.errors()},
+            details={"errors": exc.errors(include_url=False, include_context=False, include_input=False)},
         )
     except OperationsDBUnavailableError as exc:
         return _err(
@@ -732,7 +732,7 @@ def calculate_operational_discount(
             "Parameter kalkulasi diskon tidak valid.",
             error_category="recoverable",
             hint="Pastikan subtotal > 0, volume > 0, dan client_tier valid.",
-            details={"errors": exc.errors()},
+            details={"errors": exc.errors(include_url=False, include_context=False, include_input=False)},
         )
     except OperationsDBUnavailableError as exc:
         return _err(
@@ -754,7 +754,7 @@ def check_transaction_status(
         Field(
             min_length=19,
             max_length=19,
-            pattern=r"^(?i)TRX-NX-\d{8}-\d{3}$",
+            pattern=r"^[Tt][Rr][Xx]-[Nn][Xx]-\d{8}-\d{3}$",
             description="ID transaksi operasional NutriNexa berformat TRX-NX-YYYYMMDD-NNN (contoh: TRX-NX-20261110-001).",
         ),
     ],
@@ -803,7 +803,7 @@ def check_transaction_status(
             "ID transaksi tidak valid.",
             error_category="recoverable",
             hint="Gunakan format TRX-NX-YYYYMMDD-NNN (contoh: TRX-NX-20261110-001).",
-            details={"errors": exc.errors()},
+            details={"errors": exc.errors(include_url=False, include_context=False, include_input=False)},
         )
     except OperationsDBUnavailableError as exc:
         return _err(
@@ -894,7 +894,7 @@ def find_ingredient_substitution(
             "Parameter substitusi tidak valid.",
             error_category="recoverable",
             hint="Pastikan `source_ingredient` dan `target_node` berupa string non-kosong.",
-            details={"errors": exc.errors()},
+            details={"errors": exc.errors(include_url=False, include_context=False, include_input=False)},
         )
     except OperationsDBUnavailableError as exc:
         return _err(
@@ -971,7 +971,7 @@ def optimize_daily_menu(
             "Parameter optimasi menu tidak valid.",
             error_category="recoverable",
             hint="Periksa batas kalori (`cal_min <= cal_max`) dan keunikan nama `meal_slots`.",
-            details={"errors": exc.errors()},
+            details={"errors": exc.errors(include_url=False, include_context=False, include_input=False)},
         )
     except OperationsDBUnavailableError as exc:
         return _err(

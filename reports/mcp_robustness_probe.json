@@ -1,0 +1,164 @@
+{
+  "total_probes": 14,
+  "probes_passed": 14,
+  "server_alive_after_probe": true,
+  "registered_tools_count": 6,
+  "transaction_policy_audit": {
+    "all_consistent": true,
+    "transactions_checked": 3,
+    "details": [
+      {
+        "transaction_id": "TRX-NX-20261109-002",
+        "recorded_discount_pct": 15.0,
+        "computed_discount_pct": 15.0,
+        "recorded_total_idr": 515100.0,
+        "computed_total_idr": 515100.0,
+        "consistent": true
+      },
+      {
+        "transaction_id": "TRX-NX-20261110-001",
+        "recorded_discount_pct": 10.0,
+        "computed_discount_pct": 10.0,
+        "recorded_total_idr": 409500.0,
+        "computed_total_idr": 409500.0,
+        "consistent": true
+      },
+      {
+        "transaction_id": "TRX-NX-20261111-003",
+        "recorded_discount_pct": 0.0,
+        "computed_discount_pct": 0.0,
+        "recorded_total_idr": 739000.0,
+        "computed_total_idr": 739000.0,
+        "consistent": true
+      }
+    ]
+  },
+  "results": [
+    {
+      "probe_id": "P01",
+      "description": "Nama bahan normal",
+      "tool": "check_inventory_stock",
+      "status": "ok",
+      "error_code": null,
+      "error_category": null,
+      "passed": true
+    },
+    {
+      "probe_id": "P02",
+      "description": "Typo nama bahan (daging sapii)",
+      "tool": "check_inventory_stock",
+      "status": "error",
+      "error_code": "INVENTORY_ITEM_NOT_FOUND",
+      "error_category": "recoverable",
+      "passed": true
+    },
+    {
+      "probe_id": "P03",
+      "description": "Kunci asing pada argumen tool",
+      "tool": "check_inventory_stock",
+      "status": "error",
+      "error_code": "INVALID_ARGUMENTS",
+      "error_category": "recoverable",
+      "passed": true
+    },
+    {
+      "probe_id": "P04",
+      "description": "Tipe argumen numerik salah",
+      "tool": "calculate_operational_discount",
+      "status": "error",
+      "error_code": "INVALID_ARGUMENTS",
+      "error_category": "recoverable",
+      "passed": true
+    },
+    {
+      "probe_id": "P05",
+      "description": "Nilai di luar batas (expiry_threshold_days=999)",
+      "tool": "check_inventory_stock",
+      "status": "error",
+      "error_code": "INVALID_ARGUMENTS",
+      "error_category": "recoverable",
+      "passed": true
+    },
+    {
+      "probe_id": "P06",
+      "description": "Upaya SQL injection pada transaction_id",
+      "tool": "check_transaction_status",
+      "status": "error",
+      "error_code": "INVALID_ARGUMENTS",
+      "error_category": "recoverable",
+      "passed": true
+    },
+    {
+      "probe_id": "P07",
+      "description": "ID transaksi huruf kecil valid",
+      "tool": "check_transaction_status",
+      "status": "ok",
+      "error_code": null,
+      "error_category": null,
+      "passed": true
+    },
+    {
+      "probe_id": "P08",
+      "description": "ID transaksi format valid tetapi tidak terdaftar",
+      "tool": "check_transaction_status",
+      "status": "error",
+      "error_code": "TRANSACTION_NOT_FOUND",
+      "error_category": "terminal",
+      "passed": true
+    },
+    {
+      "probe_id": "P09",
+      "description": "Substitusi bahan huruf kecil (daging sapi)",
+      "tool": "find_ingredient_substitution",
+      "status": "ok",
+      "error_code": null,
+      "error_category": null,
+      "passed": true
+    },
+    {
+      "probe_id": "P10",
+      "description": "Parameter terlarang custom_inventory",
+      "tool": "optimize_daily_menu",
+      "status": "error",
+      "error_code": "INVALID_ARGUMENTS",
+      "error_category": "recoverable",
+      "passed": true
+    },
+    {
+      "probe_id": "P11",
+      "description": "Validator lintas-field cal_min > cal_max",
+      "tool": "optimize_daily_menu",
+      "status": "error",
+      "error_code": "INVALID_ARGUMENTS",
+      "error_category": "recoverable",
+      "passed": true
+    },
+    {
+      "probe_id": "P12",
+      "description": "Batasan menu terlalu ketat (infeasible)",
+      "tool": "optimize_daily_menu",
+      "status": "error",
+      "error_code": "NO_FEASIBLE_MENU",
+      "error_category": "recoverable",
+      "passed": true
+    },
+    {
+      "probe_id": "P13",
+      "description": "Subtotal negatif pada kalkulasi diskon",
+      "tool": "calculate_operational_discount",
+      "status": "error",
+      "error_code": "INVALID_ARGUMENTS",
+      "error_category": "recoverable",
+      "passed": true
+    },
+    {
+      "probe_id": "P14",
+      "description": "Pemanggilan nama tool fiktif",
+      "tool": "non_existent_tool",
+      "status": "error",
+      "error_code": "MCP_PROTOCOL_ERROR",
+      "error_category": "recoverable",
+      "passed": true
+    }
+  ]
+}
