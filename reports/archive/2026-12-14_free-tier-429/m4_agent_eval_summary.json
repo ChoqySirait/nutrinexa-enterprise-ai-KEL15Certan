@@ -1,0 +1,50 @@
+{
+  "mode": "live",
+  "started_at": "2026-12-14T03:36:00.559161+00:00",
+  "finished_at": "2026-12-14T03:37:22.221687+00:00",
+  "aborted_early": true,
+  "model_preflight": {
+    "selected_model": "gemini-3.5-flash-lite",
+    "requested_models": [
+      "gemini-2.5-flash",
+      "gemini-3.5-flash",
+      "gemini-3.5-flash-lite"
+    ],
+    "rejected_models": [
+      {
+        "model": "gemini-2.5-flash",
+        "category": "model_unavailable",
+        "reason": "404 NOT_FOUND. {'error': {'code': 404, 'message': 'This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features and improvements. We recommend you to use the Interactions API (https://aistudio.google.com/docs/get-started).', 'status': 'NOT_FOUND'}}"
+      },
+      {
+        "model": "gemini-3.5-flash",
+        "category": "transient",
+        "reason": "429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-3.6-flash, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 4h23m58.277362147s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'model': 'gemini-3.6-flash', 'location': 'global'}, 'quotaValue': '20'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '15838s'}]}}"
+      }
+    ]
+  },
+  "runs_per_scenario": 3,
+  "total_scenarios": 10,
+  "total_runs": 3,
+  "total_passed": 0,
+  "overall_pass_rate": 0.0,
+  "avg_steps": 1.0,
+  "avg_latency_ms": 13485.04,
+  "total_tokens": 0,
+  "total_self_correction_triggered": 0,
+  "total_self_correction_succeeded": 0,
+  "total_redundant_calls_blocked": 0,
+  "total_citation_repairs": 0,
+  "models_used": [],
+  "generation_config": null,
+  "per_scenario": {
+    "S01": {
+      "title": "RAG murni dengan sitasi presisi (SOP penerimaan & FEFO)",
+      "runs": 3,
+      "passed": 0,
+      "pass_rate": 0.0,
+      "avg_steps": 1.0,
+      "avg_latency_ms": 13485.04
+    }
+  }
+}

@@ -1,5 +1,5 @@
 """
-Comprehensive Hardening Tests for Milestone T04 (Sections A1-A10, B1-B6, C1-C4, D2).
+Comprehensive Regression & Hardening Tests for NutriNexa Agent, MCP Server & RAG Guard.
 """
 
 from __future__ import annotations
@@ -91,11 +91,11 @@ class _ScriptedClient:
 
 
 # ---------------------------------------------------------------------------
-# A1, A2, A9, A10: FastMCP Annotated Schemas, Safe Signatures, Read-Only & Protocol Validation
+# FastMCP Annotated Schemas, Safe Signatures, Read-Only & Protocol Validation
 # ---------------------------------------------------------------------------
 
 
-def test_a1_a9_list_tools_exposes_constraints_descriptions_and_readonly_annotations():
+def test_mcp_list_tools_exposes_constraints_and_readonly_annotations():
     async def _inspect():
         async with Client(mcp) as client:
             tools = await client.list_tools()
@@ -128,7 +128,7 @@ def test_a1_a9_list_tools_exposes_constraints_descriptions_and_readonly_annotati
     asyncio.run(_inspect())
 
 
-def test_a2_a10_protocol_rejects_unsafe_extra_keys_and_maps_to_recoverable_invalid_arguments():
+def test_mcp_protocol_rejects_unsafe_extra_keys_and_maps_invalid_arguments():
     # A2 & A10: Mengirim custom_inventory, tipe salah, dan nilai di luar batas via protokol MCP
     fake_client = _ScriptedClient(
         [
@@ -189,7 +189,7 @@ def test_a2_a10_protocol_rejects_unsafe_extra_keys_and_maps_to_recoverable_inval
     assert result.steps[2].is_self_correction is True
 
 
-def test_a2_internal_cores_still_support_unit_testing(tmp_path: Path):
+def test_internal_solver_cores_support_unit_testing(tmp_path: Path):
     db_file = tmp_path / "ops_test.db"
     seed_operations_database(DEFAULT_OPERATIONS_JSON_PATH, db_file)
 
@@ -215,11 +215,11 @@ def test_a2_internal_cores_still_support_unit_testing(tmp_path: Path):
 
 
 # ---------------------------------------------------------------------------
-# A3 & A4: SQLite Read-Only, Parameterized Queries & Policy Consistency
+# SQLite Read-Only, Parameterized Queries & Policy Consistency
 # ---------------------------------------------------------------------------
 
 
-def test_a3_sqlite_readonly_parameterized_and_unavailable_error(tmp_path: Path):
+def test_sqlite_readonly_parameterized_and_unavailable_error(tmp_path: Path):
     missing_db = tmp_path / "missing.db"
     with pytest.raises(FileNotFoundError):
         get_readonly_connection(missing_db)
@@ -240,7 +240,7 @@ def test_a3_sqlite_readonly_parameterized_and_unavailable_error(tmp_path: Path):
         conn.close()
 
 
-def test_a4_seed_transactions_and_policies_consistency(tmp_path: Path):
+def test_seed_transactions_and_policies_consistency(tmp_path: Path):
     db_file = tmp_path / "ops_policy.db"
     seed_operations_database(DEFAULT_OPERATIONS_JSON_PATH, db_file)
 
@@ -274,11 +274,11 @@ def test_a4_seed_transactions_and_policies_consistency(tmp_path: Path):
 
 
 # ---------------------------------------------------------------------------
-# A5, A6, A7, A8: Normalization, Error Taxonomy & Stock-Aware Substitution
+# Normalization, Error Taxonomy & Stock-Aware Substitution
 # ---------------------------------------------------------------------------
 
 
-def test_a5_a7_a8_case_normalization_and_stock_aware_substitution(tmp_path: Path):
+def test_case_normalization_and_stock_aware_substitution(tmp_path: Path):
     # A5: Case-insensitive & whitespace normalization
     res_sub = find_ingredient_substitution(source_ingredient="  daging   sapi ")
     assert res_sub["status"] == "ok"
@@ -313,11 +313,11 @@ def test_a5_a7_a8_case_normalization_and_stock_aware_substitution(tmp_path: Path
 
 
 # ---------------------------------------------------------------------------
-# B1, B3, B4, B5, B6: Backoff, Self-Correction Metrics, Redundant Guard, Parallel Trace, JSONL
+# Backoff, Self-Correction Metrics, Redundant Guard, Parallel Trace, JSONL
 # ---------------------------------------------------------------------------
 
 
-def test_b1_backoff_with_429_retry_delay_and_timeout():
+def test_backoff_with_429_retry_delay_and_timeout():
     err_429 = RuntimeError("429 Resource Exhausted; retry in 0.01s")
     err_429.code = 429  # type: ignore[attr-defined]
     client = _ScriptedClient(
@@ -336,7 +336,7 @@ def test_b1_backoff_with_429_retry_delay_and_timeout():
     assert "Berhasil" in result.answer
 
 
-def test_b3_b4_b5_b6_metrics_redundant_guard_parallel_trace_and_jsonl(tmp_path: Path):
+def test_agent_metrics_redundant_guard_parallel_trace_and_jsonl(tmp_path: Path):
     client = _ScriptedClient(
         [
             # Step 1: Parallel calls (2nd call has thought=None, parallel_group=1)
@@ -404,11 +404,11 @@ def test_b3_b4_b5_b6_metrics_redundant_guard_parallel_trace_and_jsonl(tmp_path: 
 
 
 # ---------------------------------------------------------------------------
-# C1, C2, C3: TKPI Citation Regression, Citation Repair & Numeric Grounding
+# TKPI Citation Regression, Citation Repair & Numeric Grounding
 # ---------------------------------------------------------------------------
 
 
-def test_c1_c3_tkpi_citation_regression_and_numeric_grounding():
+def test_tkpi_citation_regression_and_numeric_grounding():
     guard = HallucinationGuard()
     tkpi_steps = [
         ThoughtStep(
@@ -433,9 +433,9 @@ def test_c1_c3_tkpi_citation_regression_and_numeric_grounding():
         )
     ]
 
-    # C1 + C3 valid: format REF-PANGAN-TKPI-2019 diterima dan angka 18,8 / 100 cocok
+    # Format REF-PANGAN-TKPI-2019 diterima, nomor urut "3." diabaikan, dan angka 18,8 / 100 cocok
     valid_answer = (
-        "Daging sapi segar mengandung 18,8 gram protein per 100 gram "
+        "3. Daging sapi segar mengandung 18,8 gram protein per 100 gram "
         "[REF-PANGAN-TKPI-2019 | REF-PANGAN-TKPI-2019_p001_c0003]."
     )
     out_valid = guard.post_answer_hook(valid_answer, tkpi_steps)
@@ -456,7 +456,7 @@ def test_c1_c3_tkpi_citation_regression_and_numeric_grounding():
     assert guard.last_audit.grounding_verified is False
 
 
-def test_c2_citation_repair_succeeds_in_agent_loop():
+def test_citation_repair_succeeds_in_agent_loop():
     class _StubVS:
         def count(self) -> int:
             return 5
@@ -518,11 +518,11 @@ def test_c2_citation_repair_succeeds_in_agent_loop():
 
 
 # ---------------------------------------------------------------------------
-# D2: Evaluation Runner Dry-Run Integration Test
+# Evaluation Runner Dry-Run Integration Test
 # ---------------------------------------------------------------------------
 
 
-def test_d2_run_agent_eval_dry_run_pipeline(tmp_path: Path):
+def test_run_agent_eval_dry_run_pipeline(tmp_path: Path):
     args = SimpleNamespace(
         scenarios=Path("data/evaluation/agent_scenarios.json"),
         runs=1,
@@ -535,6 +535,8 @@ def test_d2_run_agent_eval_dry_run_pipeline(tmp_path: Path):
     assert summary["total_runs"] == 10
     assert summary["total_passed"] == 10
     assert summary["overall_pass_rate"] == 1.0
+    assert "generation_config" in summary
+    assert summary["generation_config"]["model"] == "gemini-2.5-flash"
     assert (tmp_path / "m4_agent_eval_raw.csv").exists()
     assert (tmp_path / "m4_agent_eval_summary.json").exists()
     assert (tmp_path / "m4_agent_transcripts.jsonl").exists()
@@ -543,11 +545,11 @@ def test_d2_run_agent_eval_dry_run_pipeline(tmp_path: Path):
 
 
 # ---------------------------------------------------------------------------
-# Finalization Regressions: A3, B1-B5, C1-C2, D
+# Regressions: Validation Serialization, Sticky Fallback, Async Timeout & Preflight
 # ---------------------------------------------------------------------------
 
 
-def test_a3_mcp_cross_field_validation_json_serializable_and_ecma_regex():
+def test_validation_error_payload_is_json_serializable_and_ecma_regex():
     async def _run():
         async with Client(mcp) as client:
             # 1. optimize_daily_menu(cal_min=3000, cal_max=1000) -> bukan protocol error, payload lolos json.dumps
@@ -581,7 +583,7 @@ def test_a3_mcp_cross_field_validation_json_serializable_and_ecma_regex():
     asyncio.run(_run())
 
 
-def test_b1_b2_b5_404_sticky_fallback_and_served_model_tracking():
+def test_404_sticky_fallback_and_served_model_tracking():
     err_404 = RuntimeError("404 NOT_FOUND: models/gemini-2.5-flash is unavailable")
     err_404.code = 404  # type: ignore[attr-defined]
 
@@ -614,7 +616,7 @@ def test_b1_b2_b5_404_sticky_fallback_and_served_model_tracking():
     assert called_models == ["gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]
 
 
-def test_b1_fatal_400_403_no_retry_and_served_model_none():
+def test_fatal_400_403_no_retry_and_served_model_none():
     err_403 = RuntimeError("403 PERMISSION_DENIED: API key invalid")
     err_403.code = 403  # type: ignore[attr-defined]
 
@@ -635,7 +637,7 @@ def test_b1_fatal_400_403_no_retry_and_served_model_none():
     assert res.steps[0].model_used is None
 
 
-def test_b3_timeout_cancels_aio_call():
+def test_timeout_cancels_aio_call():
     class _SlowAioClient:
         def __init__(self) -> None:
             self.aio = SimpleNamespace(models=SimpleNamespace(generate_content=self._slow))
@@ -654,7 +656,9 @@ def test_b3_timeout_cancels_aio_call():
     assert res.model_name is None
 
 
-def test_b4_adaptive_thinking_config_for_gemini_25_and_3():
+def test_adaptive_thinking_config_and_explicit_temperature(monkeypatch: pytest.MonkeyPatch):
+    # 1. Default per keluarga model saat GEMINI_TEMPERATURE kosong
+    monkeypatch.delenv("GEMINI_TEMPERATURE", raising=False)
     agent = NutriNexaReActAgent(genai_client=_ScriptedClient([]), thinking_budget=1024)
     cfg_25 = agent._build_generate_config([], model_name="gemini-2.5-flash")
     assert cfg_25.thinking_config is not None
@@ -668,8 +672,34 @@ def test_b4_adaptive_thinking_config_for_gemini_25_and_3():
     assert cfg_3.thinking_config.thinking_level is not None
     assert cfg_3.temperature == 1.0
 
+    # 2. Nilai eksplisit GEMINI_TEMPERATURE=0.2 atau argumen temperature tidak pernah ditimpa
+    monkeypatch.setenv("GEMINI_TEMPERATURE", "0.2")
+    agent_env_temp = NutriNexaReActAgent(genai_client=_ScriptedClient([]), thinking_budget=1024)
+    cfg_3_env = agent_env_temp._build_generate_config([], model_name="gemini-3.5-flash-lite")
+    assert cfg_3_env.temperature == 0.2
 
-def test_c1_c2_preflight_fallback_and_exit_code_2_and_grounding_false(tmp_path: Path):
+    agent_arg_temp = NutriNexaReActAgent(genai_client=_ScriptedClient([]), temperature=0.35)
+    cfg_3_arg = agent_arg_temp._build_generate_config([], model_name="gemini-3.5-flash-lite")
+    assert cfg_3_arg.temperature == 0.35
+
+    # 3. generation_config tercatat di AgentRunResult.metadata
+    client = _ScriptedClient([_make_response([_make_part(text="OK")])])
+    run_agent = NutriNexaReActAgent(
+        genai_client=client,
+        model_name="gemini-3.5-flash-lite",
+        temperature=0.4,
+        thinking_budget=1024,
+    )
+    res = run_agent.run("Halo")
+    gen_cfg = res.metadata["generation_config"]
+    assert gen_cfg["model"] == "gemini-3.5-flash-lite"
+    assert gen_cfg["temperature"] == 0.4
+    assert gen_cfg["thinking_level"] == "LOW"
+    assert gen_cfg["thinking_budget"] is None
+    assert gen_cfg["include_thoughts"] is True
+
+
+def test_preflight_fallback_exit_code_2_and_grounding_false_on_model_error(tmp_path: Path):
     err_404 = RuntimeError("404 NOT_FOUND")
     err_404.code = 404  # type: ignore[attr-defined]
 
@@ -714,3 +744,130 @@ def test_c1_c2_preflight_fallback_and_exit_code_2_and_grounding_false(tmp_path: 
     assert passed is False
     assert row["grounding_verified"] is False
     assert row["model_name"] is None
+
+
+def test_mcp_policy_source_ref_recorded_as_tool_reference_without_false_warning():
+    guard = HallucinationGuard()
+    mcp_only_steps = [
+        ThoughtStep(
+            step_number=1,
+            thought="Cek stok bahan mendekati kedaluwarsa.",
+            action_name="check_inventory_stock",
+            action_input={"include_expiring_only": True},
+            action_source="mcp",
+            observation={
+                "status": "ok",
+                "tool": "check_inventory_stock",
+                "data": {
+                    "total_matched": 1,
+                    "policy_applied": [
+                        {
+                            "policy_key": "expiry_warning_days",
+                            "value": 3.0,
+                            "unit": "days",
+                            "source_ref": "SOP-INVENTORY-FEFO-2026 §1",
+                        }
+                    ],
+                    "items": [{"item_name": "Bayam", "stock_kg": 2.0, "expiry_days_remaining": 1}],
+                },
+            },
+        )
+    ]
+
+    answer = "Berdasarkan kebijakan SOP-INVENTORY-FEFO-2026 §1, Bayam (2.0 kg) mendekati kedaluwarsa."
+    out = guard.post_answer_hook(answer, mcp_only_steps)
+    assert "Peringatan Verifikasi" not in out
+    assert guard.last_audit is not None
+    assert "SOP-INVENTORY-FEFO-2026" in guard.last_audit.observed_tool_references
+    assert "SOP-INVENTORY-FEFO-2026" in guard.last_audit.cited_tool_references
+    # Rujukan MCP tidak boleh tercampur ke sitasi RAG
+    assert "SOP-INVENTORY-FEFO-2026" not in guard.last_audit.cited_source_ids
+    assert guard.last_audit.observed_chunk_ids == set()
+
+
+def test_verified_citations_count_only_counts_rag_chunk_citations():
+    guard = HallucinationGuard()
+    mixed_steps = [
+        ThoughtStep(
+            step_number=1,
+            thought="Cek stok dan cari dokumen.",
+            action_name="check_inventory_stock",
+            action_input={"include_expiring_only": True},
+            action_source="mcp",
+            observation={
+                "status": "ok",
+                "data": {
+                    "policy_applied": [{"policy_key": "expiry_warning_days", "source_ref": "SOP-INVENTORY-FEFO-2026 §1"}],
+                    "items": [],
+                },
+            },
+        )
+    ]
+    # Skenario meminta minimal 1 sitasi RAG, tetapi agen hanya mengutip rujukan MCP
+    guard.post_answer_hook("Mengacu pada SOP-INVENTORY-FEFO-2026 §1.", mixed_steps)
+    run_res = AgentRunResult(
+        query="tes",
+        answer="Mengacu pada SOP-INVENTORY-FEFO-2026 §1.",
+        steps=mixed_steps,
+        terminated_reason="final_answer",
+        model_name="gemini-3.5-flash",
+    )
+    scenario = {
+        "scenario_id": "S01",
+        "required_tools": ["check_inventory_stock"],
+        "forbidden_tools": [],
+        "min_verified_citations": 1,
+        "max_steps": 5,
+    }
+    passed, failures, row = evaluate_run(scenario, run_res, guard.last_audit)
+    assert passed is False
+    assert row["verified_citations_count"] == 0
+    assert any("Sitasi terverifikasi (0)" in f for f in failures)
+
+
+def test_run_agent_eval_scenarios_filter_and_resume_recomputes_summary(tmp_path: Path):
+    import csv
+
+    # 1. Jalankan filter --scenarios S01,S03 sebanyak 1 run
+    args_filter = SimpleNamespace(
+        scenarios="S01,S03",
+        scenarios_file=Path("data/evaluation/agent_scenarios.json"),
+        runs=1,
+        output_dir=tmp_path,
+        dry_run=True,
+        resume=False,
+    )
+    summary_1 = run_evaluation(args_filter)  # type: ignore[arg-type]
+    assert summary_1["total_scenarios"] == 2
+    assert summary_1["total_runs"] == 2
+    assert set(summary_1["per_scenario"].keys()) == {"S01", "S03"}
+
+    # 2. Simulasikan S03 run 1 gagal dengan model_error di CSV agar --resume mengulang S03 saja
+    csv_path = tmp_path / "m4_agent_eval_raw.csv"
+    with csv_path.open("r", newline="", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    for r in rows:
+        if r["scenario_id"] == "S03":
+            r["passed"] = "False"
+            r["terminated_reason"] = "model_error"
+            r["grounding_verified"] = "False"
+    with csv_path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    # 3. Jalankan --resume untuk S01,S03 (runs=2): S01 run 1 dilewati, S03 run 1 diulang, + run 2 keduanya
+    args_resume = SimpleNamespace(
+        scenarios="S01,S03",
+        scenarios_file=Path("data/evaluation/agent_scenarios.json"),
+        runs=2,
+        output_dir=tmp_path,
+        dry_run=True,
+        resume=True,
+    )
+    summary_2 = run_evaluation(args_resume)  # type: ignore[arg-type]
+    assert summary_2["resumed"] is True
+    assert summary_2["total_scenarios"] == 2
+    assert summary_2["total_runs"] == 4
+    assert summary_2["total_passed"] == 4
+    assert summary_2["overall_pass_rate"] == 1.0

@@ -1,11 +1,10 @@
 """
-NutriNexa ReAct Agent Core & Gemini 2.5 Flash Orchestration (Milestone T04 — Bagian 2).
+NutriNexa ReAct Agent Core & Gemini Orchestration.
 
 Mengimplementasikan siklus penalaran otonom Thought -> Action -> Observation
-menggunakan SDK resmi `google-genai` (model `gemini-2.5-flash`) yang terhubung
-ke server alat operasional FastMCP melalui `fastmcp.Client`, dilengkapi timeout &
-exponential backoff, metrik koreksi diri terklasifikasi, penjaga panggilan mubazir,
-dan dukungan citation repair serta JSONL trace logger.
+menggunakan SDK resmi `google-genai` yang terhubung ke server alat operasional FastMCP
+melalui `fastmcp.Client`, dilengkapi timeout & exponential backoff, metrik koreksi diri
+terklasifikasi, penjaga panggilan mubazir, dukungan citation repair, serta JSONL trace logger.
 """
 
 from __future__ import annotations
@@ -506,10 +505,13 @@ class NutriNexaReActAgent:
         model_retry_attempts: int = 4,
         request_timeout_seconds: float = 60.0,
         retry_base_delay_seconds: float = 1.0,
-        temperature: float = 0.2,
+        temperature: float | None = None,
         include_thoughts: bool = True,
         thinking_budget: int | None = 1024,
         on_step: Callable[[ThoughtStep], None] | None = None,
+        on_step_start: Callable[[int], Any] | None = None,
+        on_tool_start: Callable[[str, str, dict[str, Any]], Any] | None = None,
+        on_tool_finish: Callable[[str, str, dict[str, Any], float], Any] | None = None,
         post_observation_hook: Callable[[str, dict[str, Any], dict[str, Any]], dict[str, Any]] | None = None,
         post_answer_hook: Callable[[str, list[ThoughtStep]], str] | None = None,
         citation_repair_prompt_builder: Callable[[str, list[ThoughtStep]], str | None] | None = None,
@@ -535,10 +537,25 @@ class NutriNexaReActAgent:
         self.model_retry_attempts = model_retry_attempts
         self.request_timeout_seconds = float(request_timeout_seconds)
         self.retry_base_delay_seconds = max(0.0, float(retry_base_delay_seconds))
-        self.temperature = temperature
+        if temperature is not None:
+            self.temperature: float | None = float(temperature)
+        else:
+            raw_env_temp = (os.getenv("GEMINI_TEMPERATURE") or "").strip()
+            if raw_env_temp:
+                try:
+                    self.temperature = float(raw_env_temp)
+                except ValueError as exc:
+                    raise AgentConfigurationError(
+                        f"Nilai `GEMINI_TEMPERATURE` tidak valid: '{raw_env_temp}'."
+                    ) from exc
+            else:
+                self.temperature = None
         self.include_thoughts = include_thoughts
         self.thinking_budget = thinking_budget
         self.on_step = on_step
+        self.on_step_start = on_step_start
+        self.on_tool_start = on_tool_start
+        self.on_tool_finish = on_tool_finish
         self.post_observation_hook = post_observation_hook
         self.post_answer_hook = post_answer_hook
         self.citation_repair_prompt_builder = citation_repair_prompt_builder
@@ -574,6 +591,41 @@ class NutriNexaReActAgent:
             raise AgentConfigurationError(f"Tool lokal '{spec.name}' sudah terdaftar.")
         self._local_tools[spec.name] = spec
 
+    def describe_generation_config(self, model_name: str | None = None) -> dict[str, Any]:
+        """
+        Mengembalikan ringkasan konfigurasi generasi efektif untuk model tertentu:
+        - Jika `temperature` atau `GEMINI_TEMPERATURE` diisi pengguna, nilainya tidak ditimpa.
+        - Jika kosong, default per keluarga model: `gemini-2.5* = 0.2`, `gemini-3* = 1.0`.
+        """
+        target_model = model_name or self.model_name
+        lower_model = target_model.lower()
+        is_gemini_3 = "gemini-3" in lower_model
+        is_gemini_25 = "gemini-2.5" in lower_model
+
+        effective_temp = (
+            self.temperature if self.temperature is not None else (1.0 if is_gemini_3 else 0.2)
+        )
+        effective_budget: int | None = None
+        effective_level: str | None = None
+
+        if is_gemini_3 and self.thinking_budget is not None:
+            if self.thinking_budget == 0:
+                effective_level = "MINIMAL"
+            elif self.thinking_budget <= 1024:
+                effective_level = "LOW"
+            else:
+                effective_level = "MEDIUM"
+        elif is_gemini_25 and self.thinking_budget is not None:
+            effective_budget = self.thinking_budget
+
+        return {
+            "model": target_model,
+            "temperature": effective_temp,
+            "include_thoughts": self.include_thoughts,
+            "thinking_budget": effective_budget,
+            "thinking_level": effective_level,
+        }
+
     def _build_generate_config(
         self,
         declarations: list[types.FunctionDeclaration],
@@ -585,20 +637,19 @@ class NutriNexaReActAgent:
         Membangun GenerateContentConfig adaptif berdasarkan keluarga model Gemini:
         - Gemini 2.5 (`gemini-2.5*`): memakai `thinking_budget`, `include_thoughts`, dan `temperature` (default 0.2).
         - Gemini 3.x (`gemini-3*`): memakai `thinking_level` (bukan `thinking_budget`), `include_thoughts`,
-          serta `temperature=1.0` sesuai rekomendasi stabilitas penalaran Gemini 3.x bila `temperature`
-          masih pada nilai default 0.2.
+          dan `temperature` default 1.0 (kecuali diisi eksplisit lewat parameter atau `GEMINI_TEMPERATURE`).
         - Model lain (mis. 2.0/1.5): tidak mengirim `thinking_config`.
         - Seluruh `candidate.content` tetap dipertahankan di riwayat percakapan agar *thought signature*
           pada function calling multi-langkah tetap valid.
         """
-        target_model = (model_name or self.model_name).lower()
-        is_gemini_3 = "gemini-3" in target_model
-        is_gemini_25 = "gemini-2.5" in target_model
+        resolved = self.describe_generation_config(model_name)
+        lower_model = str(resolved["model"]).lower()
+        is_gemini_3 = "gemini-3" in lower_model
+        is_gemini_25 = "gemini-2.5" in lower_model
 
-        effective_temp = 1.0 if (is_gemini_3 and self.temperature == 0.2) else self.temperature
         config_kwargs: dict[str, Any] = {
             "system_instruction": self.system_instruction,
-            "temperature": effective_temp,
+            "temperature": resolved["temperature"],
             "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
         }
         if not disable_tools and declarations:
@@ -608,21 +659,16 @@ class NutriNexaReActAgent:
             thinking_kwargs: dict[str, Any] = {}
             if self.include_thoughts:
                 thinking_kwargs["include_thoughts"] = True
-            if self.thinking_budget is not None:
-                if self.thinking_budget == 0:
-                    thinking_kwargs["thinking_level"] = types.ThinkingLevel.MINIMAL
-                elif self.thinking_budget <= 1024:
-                    thinking_kwargs["thinking_level"] = types.ThinkingLevel.LOW
-                else:
-                    thinking_kwargs["thinking_level"] = types.ThinkingLevel.MEDIUM
+            if resolved["thinking_level"] is not None:
+                thinking_kwargs["thinking_level"] = getattr(types.ThinkingLevel, resolved["thinking_level"])
             if thinking_kwargs:
                 config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
         elif is_gemini_25:
             thinking_kwargs = {}
             if self.include_thoughts:
                 thinking_kwargs["include_thoughts"] = True
-            if self.thinking_budget is not None:
-                thinking_kwargs["thinking_budget"] = self.thinking_budget
+            if resolved["thinking_budget"] is not None:
+                thinking_kwargs["thinking_budget"] = resolved["thinking_budget"]
             if thinking_kwargs:
                 config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
 
@@ -1000,11 +1046,13 @@ class NutriNexaReActAgent:
         pending_recoverable_tool: tuple[str, str] | None = None
         active_model = self.model_name
         last_served_model: str | None = None
+        last_generation_config: dict[str, Any] | None = None
 
         def _record_model_and_usage(model_str: str, usage: dict[str, int] | None) -> None:
-            nonlocal last_served_model
+            nonlocal last_served_model, last_generation_config
             if model_str:
                 last_served_model = model_str
+                last_generation_config = self.describe_generation_config(model_str)
                 if model_str not in models_used:
                     models_used.append(model_str)
             if usage:
@@ -1020,6 +1068,13 @@ class NutriNexaReActAgent:
 
             for step_idx in range(1, self.max_steps + 1):
                 step_start = time.perf_counter()
+                if self.on_step_start is not None:
+                    try:
+                        maybe_coro = self.on_step_start(step_idx)
+                        if inspect.isawaitable(maybe_coro):
+                            await maybe_coro
+                    except Exception as exc:  # noqa: BLE001 - callback UI tidak boleh menggagalkan loop agen
+                        logger.warning("Callback `on_step_start` gagal pada step %d: %s", step_idx, exc)
                 try:
                     response, active_model = await self._call_gemini(
                         contents,
@@ -1056,6 +1111,7 @@ class NutriNexaReActAgent:
                             "redundant_calls_blocked": redundant_calls_blocked,
                             "citation_repairs_count": citation_repairs_count,
                             "models_used": models_used,
+                            "generation_config": last_generation_config,
                             "usage_metadata": usage_totals,
                         },
                     )
@@ -1155,6 +1211,7 @@ class NutriNexaReActAgent:
                             "redundant_calls_blocked": redundant_calls_blocked,
                             "citation_repairs_count": citation_repairs_count,
                             "models_used": models_used,
+                            "generation_config": last_generation_config,
                             "usage_metadata": usage_totals,
                         },
                         conversation_history=contents,
@@ -1213,12 +1270,29 @@ class NutriNexaReActAgent:
                     else:
                         tool_calls_count += 1
                         prior_calls.append((tool_name, tool_args, sig))
+                        source_guess = source_map.get(tool_name, "mcp")
+                        if self.on_tool_start is not None:
+                            try:
+                                maybe_coro = self.on_tool_start(tool_name, source_guess, tool_args)
+                                if inspect.isawaitable(maybe_coro):
+                                    await maybe_coro
+                            except Exception as exc:  # noqa: BLE001 - callback tidak boleh menggagalkan eksekusi alat
+                                logger.warning("Callback `on_tool_start` gagal untuk '%s': %s", tool_name, exc)
+                        tool_t0 = time.perf_counter()
                         observation, is_error, source = await self._execute_tool(
                             mcp_client,
                             tool_name,
                             tool_args,
                             source_map,
                         )
+                        tool_elapsed_ms = (time.perf_counter() - tool_t0) * 1000.0
+                        if self.on_tool_finish is not None:
+                            try:
+                                maybe_coro = self.on_tool_finish(tool_name, source, observation, tool_elapsed_ms)
+                                if inspect.isawaitable(maybe_coro):
+                                    await maybe_coro
+                            except Exception as exc:  # noqa: BLE001 - callback tidak boleh menggagalkan loop agen
+                                logger.warning("Callback `on_tool_finish` gagal untuk '%s': %s", tool_name, exc)
 
                     is_self_correction = False
                     if is_error:
@@ -1292,6 +1366,7 @@ class NutriNexaReActAgent:
                             "redundant_calls_blocked": redundant_calls_blocked,
                             "citation_repairs_count": citation_repairs_count,
                             "models_used": models_used,
+                            "generation_config": last_generation_config,
                             "usage_metadata": usage_totals,
                         },
                         conversation_history=contents,

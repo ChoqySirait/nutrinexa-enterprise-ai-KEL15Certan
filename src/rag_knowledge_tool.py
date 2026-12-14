@@ -444,7 +444,9 @@ class GuardAuditSummary:
     rag_decisions: list[str] = field(default_factory=list)
     observed_source_ids: set[str] = field(default_factory=set)
     observed_chunk_ids: set[str] = field(default_factory=set)
+    observed_tool_references: set[str] = field(default_factory=set)
     cited_source_ids: set[str] = field(default_factory=set)
+    cited_tool_references: set[str] = field(default_factory=set)
     unverified_source_ids: set[str] = field(default_factory=set)
     cited_chunk_ids: set[str] = field(default_factory=set)
     unverified_chunk_ids: set[str] = field(default_factory=set)
@@ -536,6 +538,12 @@ class HallucinationGuard:
                         citation_by_key[key] = item
             elif step.action_source == "mcp" and not step.is_error:
                 summary.mcp_succeeded = True
+                data_block = obs.get("data")
+                if isinstance(data_block, dict):
+                    for pol in data_block.get("policy_applied") or []:
+                        if isinstance(pol, dict) and pol.get("source_ref"):
+                            for ref_id in _GENERIC_SOURCE_ID_PATTERN.findall(str(pol["source_ref"])):
+                                summary.observed_tool_references.add(ref_id)
 
         return summary, citation_by_key, chunk_texts, latest_refusal_message
 
@@ -570,17 +578,25 @@ class HallucinationGuard:
             if inferred_src:
                 cited_sources.add(inferred_src)
 
-        known_valid_sources = self.manifest_source_ids | summary.observed_source_ids
+        known_valid_sources = (
+            self.manifest_source_ids | summary.observed_source_ids | summary.observed_tool_references
+        )
+        cited_tool_refs: set[str] = set()
         for token in _GENERIC_SOURCE_ID_PATTERN.findall(text_without_chunks):
             # Hindari false positive pada ID transaksi TRX-NX-... atau ID batch BATCH-...
             if token.startswith(("TRX-NX-", "BATCH-")):
                 continue
-            if token in known_valid_sources or re.search(r"-\d{4}\b", token):
+            if token in summary.observed_tool_references and token not in summary.observed_source_ids:
+                cited_tool_refs.add(token)
+            elif token in known_valid_sources or re.search(r"-\d{4}\b", token):
                 cited_sources.add(token)
 
         summary.cited_source_ids = cited_sources
         summary.cited_chunk_ids = cited_chunks
-        summary.unverified_source_ids = cited_sources - summary.observed_source_ids
+        summary.cited_tool_references = cited_tool_refs
+        summary.unverified_source_ids = (
+            cited_sources - summary.observed_source_ids - summary.observed_tool_references
+        )
         summary.unverified_chunk_ids = cited_chunks - summary.observed_chunk_ids
         summary.unverified_refs = sorted(summary.unverified_source_ids | summary.unverified_chunk_ids)
 
@@ -602,6 +618,8 @@ class HallucinationGuard:
                 if not tags_in_sentence:
                     continue
                 sentence_body = _CITATION_TAG_PATTERN.sub("", sentence)
+                # Abaikan nomor urut daftar markdown di awal baris/kalimat (mis. "3. Pemisahan...")
+                sentence_body = re.sub(r"^\s*\d+[.)]\s+", "", sentence_body)
                 raw_numbers = _NUMBER_PATTERN.findall(sentence_body)
                 if not raw_numbers:
                     continue

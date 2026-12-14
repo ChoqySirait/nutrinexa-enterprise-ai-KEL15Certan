@@ -213,18 +213,64 @@ uv run python scripts/probe_mcp_robustness.py
 # 3. Jalankan agen untuk satu pertanyaan (CLI)
 uv run python scripts/run_agent.py "Bahan apa saja yang mendekati kedaluwarsa?"
 
-# 4. Jalankan evaluasi 10 skenario (mode dry-run tanpa API / mode live dengan API)
+# 4. Jalankan evaluasi 10 skenario (mode dry-run tanpa API / mode live dengan API, mendukung --resume dan --scenarios)
 uv run python scripts/run_agent_eval.py --dry-run --runs 1
 uv run python scripts/run_agent_eval.py --runs 3 --delay-between-runs 5
+uv run python scripts/run_agent_eval.py --resume --scenarios S03,S04 --runs 3 --delay-between-runs 5
 ```
+
+### Hasil Evaluasi Live M4
+Tabel hasil evaluasi live akan diperbarui langsung dari `reports/m4_agent_eval_summary.json` setelah eksekusi evaluasi penuh selesai tanpa pembatasan kuota.
 
 ### Lokasi Artefak Laporan (`reports/`)
 - `reports/mcp_robustness_probe.json` — Hasil uji ketahanan 14 kasus FastMCP & audit konsistensi transaksi.
-- `reports/m4_agent_eval_summary.json` — Ringkasan metrik evaluasi M4, preflight model, & model yang melayani.
+- `reports/m4_agent_eval_summary.json` — Ringkasan metrik evaluasi M4, preflight model, `generation_config`, & model yang melayani.
 - `reports/m4_agent_eval_raw.csv` — Log per-eksekusi skenario (pass/fail, langkah, latensi, token, sitasi, grounding).
 - `reports/m4_agent_transcripts.jsonl` — Rekaman JSONL seluruh langkah Thought–Action–Observation.
 - `reports/transcripts/SXX_run1.md` — Transkrip run pertama tiap skenario yang mudah dibaca.
-- `reports/archive/2026-12-12_gemini-2.5-flash_404/` — Arsip bukti kegagalan awal `gemini-2.5-flash` (404 NOT_FOUND).
+- `reports/archive/` — Arsip bukti eksekusi historis (`2026-12-12_gemini-2.5-flash_404/` dan `2026-12-14_free-tier-429/`).
+
+---
+
+## 🧩 Integrasi Backend untuk Antarmuka
+
+Seluruh akses antarmuka pengguna (termasuk dashboard pada milestone berikutnya) menggunakan satu fasad tunggal pada `src/agent_service.py` agar perakitan agen, MCP, RAG, dan audit sitasi terpusat:
+
+- **Fasad & Factory:** `NutriNexaAgentService` (atau helper `build_grounded_agent()`) merakit preflight model Gemini, `NutriNexaReActAgent`, klien `FastMCP`, `RAGKnowledgeTool` (ChromaDB), dan `HallucinationGuard`. Seluruh eksekusi `run()` / `arun()` menjamin tidak ada exception yang lolos ke pemanggil (kegagalan dikembalikan sebagai `AgentRunResult` terstruktur dengan `terminated_reason`).
+- **`warm_up()` dan `health_check()`:**
+  - `warm_up()` memuat model embedding sekali di awal agar kueri pertama responsif.
+  - `health_check()` mengembalikan `ServiceHealthStatus` berisi `chroma_chunk_count`, `ops_db_ready`, `mcp_tool_count`, `mcp_tool_names`, `model_selected`, `models_rejected`, `api_key_present` (boolean), `ready`, dan `issues`.
+- **Sesi Multi-Turn (`ConversationSession`):** Menyimpan riwayat percakapan per sesi tanpa state global dan menyediakan `reset()` untuk mengosongkan riwayat.
+- **Hook Event `on_event` (opsional, sync atau async):** Mengirim objek `AgentEvent(type, payload, timestamp)` secara real-time tanpa mengganggu jalannya agen bila callback melempar exception:
+
+| Tipe Event | Isi `payload` |
+| :--- | :--- |
+| `run_started` | `query`, `session_id` |
+| `step_started` | `step_number` |
+| `tool_call_started` | `tool_name`, `source` (`mcp`/`rag`), `args` |
+| `tool_call_finished` | `tool_name`, `source`, `status`, `error_code`, `error_category`, `latency_ms` |
+| `self_correction` | `step_number`, `action_name`, `thought` |
+| `answer_ready` | `answer`, `terminated_reason` |
+| `audit_finished` | `grounding_verified`, `verified_citations_count`, `citation_repair` |
+| `run_finished` | `terminated_reason`, `total_latency_ms`, `model_name` |
+
+### Contoh Penggunaan Singkat
+```python
+from src.agent_service import ConversationSession, NutriNexaAgentService
+
+service = NutriNexaAgentService()
+service.warm_up()
+status = service.health_check()
+
+if status.ready:
+    session = ConversationSession()
+    result = service.run(
+        "Bahan apa saja yang mendekati kedaluwarsa?",
+        session=session,
+        on_event=lambda ev: print(f"[{ev.type}] {ev.payload}"),
+    )
+    print(result.answer)
+```
 
 ---
 

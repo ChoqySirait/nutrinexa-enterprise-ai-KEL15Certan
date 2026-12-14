@@ -34,8 +34,8 @@ if str(PROJECT_ROOT) not in sys.path:
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 from src.agent_core import AgentRunResult, ModelPreflightResult, resolve_working_model
+from src.agent_service import NutriNexaAgentService
 from src.knowledge_base.schemas import RetrievalResult
-from src.rag_knowledge_tool import HallucinationGuard, create_grounded_nutrinexa_agent
 
 _REFUSAL_KEYWORDS = (
     "maaf",
@@ -55,12 +55,23 @@ _REFUSAL_KEYWORDS = (
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Evaluasi terstandar Agen ReAct NutriNexa (M4).")
     parser.add_argument(
-        "--scenarios",
+        "--scenarios-file",
         type=Path,
         default=PROJECT_ROOT / "data" / "evaluation" / "agent_scenarios.json",
         help="Jalur berkas skenario evaluasi JSON.",
     )
+    parser.add_argument(
+        "--scenarios",
+        type=str,
+        default=None,
+        help="Filter ID skenario dipisah koma (misal: S01,S03) atau jalur berkas .json.",
+    )
     parser.add_argument("--runs", type=int, default=3, help="Jumlah pengulangan per skenario (default: 3).")
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Lanjutkan dari m4_agent_eval_raw.csv yang ada, melewati pasangan skenario-run tanpa model_error.",
+    )
     parser.add_argument(
         "--output-dir",
         type=Path,
@@ -388,7 +399,7 @@ def evaluate_run(
     verified_citations_count = 0
     grounding_verified = True
     if audit is not None:
-        verified_citations_count = len(audit.cited_source_ids & audit.observed_source_ids)
+        verified_citations_count = len(audit.cited_chunk_ids & audit.observed_chunk_ids)
         grounding_verified = bool(audit.grounding_verified)
 
     min_cites = int(scenario.get("min_verified_citations", 0))
@@ -441,6 +452,59 @@ def evaluate_run(
     return len(failures) == 0, failures, row
 
 
+def _parse_bool(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    return str(val).strip().lower() in {"true", "1", "yes"}
+
+
+def _load_existing_csv_rows(csv_path: Path) -> list[dict[str, Any]]:
+    if not csv_path.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    with csv_path.open("r", newline="", encoding="utf-8") as fh:
+        for raw in csv.DictReader(fh):
+            rows.append(
+                {
+                    "scenario_id": str(raw["scenario_id"]),
+                    "passed": _parse_bool(raw["passed"]),
+                    "failure_reasons": str(raw.get("failure_reasons") or ""),
+                    "steps_count": int(float(raw.get("steps_count") or 0)),
+                    "tool_calls_count": int(float(raw.get("tool_calls_count") or 0)),
+                    "self_correction_triggered": int(float(raw.get("self_correction_triggered") or 0)),
+                    "self_correction_succeeded": int(float(raw.get("self_correction_succeeded") or 0)),
+                    "terminal_error_reported": int(float(raw.get("terminal_error_reported") or 0)),
+                    "redundant_calls_blocked": int(float(raw.get("redundant_calls_blocked") or 0)),
+                    "citation_repairs_count": int(float(raw.get("citation_repairs_count") or 0)),
+                    "verified_citations_count": int(float(raw.get("verified_citations_count") or 0)),
+                    "grounding_verified": _parse_bool(raw.get("grounding_verified")),
+                    "latency_ms": float(raw.get("latency_ms") or 0.0),
+                    "total_tokens": int(float(raw.get("total_tokens") or 0)),
+                    "model_name": str(raw.get("model_name") or "") or None,
+                    "terminated_reason": str(raw.get("terminated_reason") or ""),
+                    "run_index": int(float(raw.get("run_index") or 1)),
+                }
+            )
+    return rows
+
+
+def _resolve_scenarios_and_filter(args: argparse.Namespace) -> tuple[Path, set[str] | None]:
+    raw_scenarios = getattr(args, "scenarios", None)
+    raw_file = getattr(args, "scenarios_file", None)
+    default_file = PROJECT_ROOT / "data" / "evaluation" / "agent_scenarios.json"
+
+    if isinstance(raw_scenarios, Path) or (
+        isinstance(raw_scenarios, str) and raw_scenarios.strip().lower().endswith(".json")
+    ):
+        return Path(raw_scenarios), None
+
+    scenarios_path = Path(raw_file) if raw_file is not None else default_file
+    if isinstance(raw_scenarios, str) and raw_scenarios.strip():
+        selected = {s.strip().upper() for s in raw_scenarios.split(",") if s.strip()}
+        return scenarios_path, selected
+    return scenarios_path, None
+
+
 def run_evaluation(
     args: argparse.Namespace,
     *,
@@ -448,6 +512,7 @@ def run_evaluation(
 ) -> dict[str, Any]:
     started_at = datetime.now(UTC).isoformat()
 
+    live_service: NutriNexaAgentService | None = None
     if args.dry_run:
         preflight = ModelPreflightResult(
             selected_model="dry-run-scripted",
@@ -455,7 +520,18 @@ def run_evaluation(
             rejected_models=[],
         )
     else:
-        preflight = resolve_working_model(genai_client=preflight_client)
+        if preflight_client is not None:
+            preflight = resolve_working_model(genai_client=preflight_client)
+        else:
+            live_service = NutriNexaAgentService()
+            health = live_service.health_check(run_preflight=True)
+            preflight = ModelPreflightResult(
+                selected_model=health.model_selected,
+                requested_models=[live_service.model_name, *live_service.fallback_models],
+                rejected_models=health.models_rejected,
+            )
+            live_service.warm_up()
+
         if preflight.selected_model is None:
             print("ERROR: Preflight model gagal — tidak ada model Gemini yang tersedia.", file=sys.stderr)
             for rej in preflight.rejected_models:
@@ -466,97 +542,123 @@ def run_evaluation(
             f"(diminta: {preflight.requested_models})"
         )
 
-    with args.scenarios.open("r", encoding="utf-8") as fh:
+    scenarios_path, scenario_filter = _resolve_scenarios_and_filter(args)
+    with scenarios_path.open("r", encoding="utf-8") as fh:
         payload = json.load(fh)
-    scenarios = payload.get("scenarios", [])
+    all_scenarios = payload.get("scenarios", [])
+    scenarios_by_id = {s["scenario_id"]: s for s in all_scenarios}
+    scenarios = (
+        [s for s in all_scenarios if s["scenario_id"].upper() in scenario_filter]
+        if scenario_filter
+        else all_scenarios
+    )
 
     output_dir: Path = args.output_dir
     transcripts_dir = output_dir / "transcripts"
     output_dir.mkdir(parents=True, exist_ok=True)
     transcripts_dir.mkdir(parents=True, exist_ok=True)
 
+    csv_path = output_dir / "m4_agent_eval_raw.csv"
     jsonl_path = output_dir / "m4_agent_transcripts.jsonl"
-    if jsonl_path.exists():
+    resume_mode = bool(getattr(args, "resume", False))
+
+    rows_by_key: dict[tuple[str, int], dict[str, Any]] = {}
+    completed_pairs: set[tuple[str, int]] = set()
+    if resume_mode and csv_path.exists():
+        for existing in _load_existing_csv_rows(csv_path):
+            key = (existing["scenario_id"], int(existing["run_index"]))
+            rows_by_key[key] = existing
+            if existing.get("terminated_reason") != "model_error":
+                completed_pairs.add(key)
+    elif jsonl_path.exists():
         jsonl_path.unlink()
 
-    all_rows: list[dict[str, Any]] = []
-    per_scenario_stats: dict[str, dict[str, Any]] = {}
+    generation_config_used: dict[str, Any] | None = None
     max_consec_errors = max(1, int(getattr(args, "max_consecutive_model_errors", 3)))
     delay_sec = max(0.0, float(getattr(args, "delay_between_runs", 0.0)))
     consecutive_model_errors = 0
     aborted_early = False
 
-    total_expected_runs = len(scenarios) * args.runs
-    completed_runs = 0
-
-    for scenario in scenarios:
+    pending_pairs = [
+        (s, r_idx)
+        for s in scenarios
+        for r_idx in range(1, args.runs + 1)
+        if (s["scenario_id"], r_idx) not in completed_pairs
+    ]
+    for executed_count, (scenario, run_idx) in enumerate(pending_pairs, start=1):
         if aborted_early:
             break
         sid = scenario["scenario_id"]
-        s_rows: list[dict[str, Any]] = []
+        step_limit = int(scenario.get("max_steps", 8))
 
-        for run_idx in range(1, args.runs + 1):
-            guard = HallucinationGuard()
-            if args.dry_run:
-                agent = create_grounded_nutrinexa_agent(
-                    retriever=_DryRunRetriever(),  # type: ignore[arg-type]
-                    guard=guard,
-                    genai_client=_DryRunGenAIClient(_build_dry_run_responses(sid)),
-                    max_steps=int(scenario.get("max_steps", 8)),
-                )
-            else:
-                agent = create_grounded_nutrinexa_agent(
-                    guard=guard,
-                    model_name=preflight.selected_model,
-                    max_steps=int(scenario.get("max_steps", 8)),
-                )
+        if args.dry_run:
+            service = NutriNexaAgentService(
+                retriever=_DryRunRetriever(),  # type: ignore[arg-type]
+                genai_client=_DryRunGenAIClient(_build_dry_run_responses(sid)),
+                max_steps=step_limit,
+            )
+            result = service.run(scenario["query"], use_preflight=False)
+            audit = service.last_audit
+        else:
+            assert live_service is not None
+            live_service.max_steps = step_limit
+            result = live_service.run(scenario["query"], use_preflight=False)
+            audit = live_service.last_audit
 
-            result = agent.run(scenario["query"])
-            result.save_jsonl(jsonl_path)
+        result.save_jsonl(jsonl_path)
+        if generation_config_used is None:
+            gen_cfg = (result.metadata or {}).get("generation_config")
+            if isinstance(gen_cfg, dict):
+                generation_config_used = dict(gen_cfg)
 
-            passed, _failures, row = evaluate_run(scenario, result, guard.last_audit)
-            row["run_index"] = run_idx
-            all_rows.append(row)
-            s_rows.append(row)
-            completed_runs += 1
+        passed, _failures, row = evaluate_run(scenario, result, audit)
+        row["run_index"] = run_idx
+        rows_by_key[(sid, run_idx)] = row
 
-            if result.terminated_reason == "model_error":
-                consecutive_model_errors += 1
-            else:
-                consecutive_model_errors = 0
+        if result.terminated_reason == "model_error":
+            consecutive_model_errors += 1
+        else:
+            consecutive_model_errors = 0
 
-            if run_idx == 1:
-                md_path = transcripts_dir / f"{sid}_run1.md"
-                md_content = (
-                    f"# Thought Trace {sid} — {scenario['title']} (Run 1)\n\n"
-                    f"- **Status:** {'PASS' if passed else 'FAIL'}\n"
-                    f"- **Model:** `{result.model_name}`\n"
-                    f"- **Latensi:** {result.total_latency_ms:.2f} ms\n\n"
-                    f"```text\n{result.format_thought_trace(max_observation_chars=600)}\n```\n"
-                )
-                md_path.write_text(md_content, encoding="utf-8")
+        if run_idx == 1:
+            md_path = transcripts_dir / f"{sid}_run1.md"
+            md_content = (
+                f"# Thought Trace {sid} — {scenario['title']} (Run 1)\n\n"
+                f"- **Status:** {'PASS' if passed else 'FAIL'}\n"
+                f"- **Model:** `{result.model_name}`\n"
+                f"- **Latensi:** {result.total_latency_ms:.2f} ms\n\n"
+                f"```text\n{result.format_thought_trace(max_observation_chars=600)}\n```\n"
+            )
+            md_path.write_text(md_content, encoding="utf-8")
 
-            if consecutive_model_errors >= max_consec_errors:
-                aborted_early = True
-                print(
-                    f"BERHENTI DINI: Terjadi {consecutive_model_errors} galat model berturut-turut.",
-                    file=sys.stderr,
-                )
-                break
+        if consecutive_model_errors >= max_consec_errors:
+            aborted_early = True
+            print(
+                f"BERHENTI DINI: Terjadi {consecutive_model_errors} galat model berturut-turut.",
+                file=sys.stderr,
+            )
+            break
 
-            if delay_sec > 0 and completed_runs < total_expected_runs:
-                time.sleep(delay_sec)
+        if delay_sec > 0 and executed_count < len(pending_pairs):
+            time.sleep(delay_sec)
 
-        if s_rows:
-            pass_count = sum(1 for r in s_rows if r["passed"])
-            per_scenario_stats[sid] = {
-                "title": scenario["title"],
-                "runs": len(s_rows),
-                "passed": pass_count,
-                "pass_rate": round(pass_count / len(s_rows), 4),
-                "avg_steps": round(sum(r["steps_count"] for r in s_rows) / len(s_rows), 2),
-                "avg_latency_ms": round(sum(r["latency_ms"] for r in s_rows) / len(s_rows), 2),
-            }
+    all_rows = [rows_by_key[k] for k in sorted(rows_by_key.keys())]
+    per_scenario_stats: dict[str, dict[str, Any]] = {}
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in all_rows:
+        grouped.setdefault(row["scenario_id"], []).append(row)
+
+    for sid, s_rows in grouped.items():
+        pass_count = sum(1 for r in s_rows if r["passed"])
+        title = scenarios_by_id.get(sid, {}).get("title", sid)
+        per_scenario_stats[sid] = {
+            "title": title,
+            "runs": len(s_rows),
+            "passed": pass_count,
+            "pass_rate": round(pass_count / len(s_rows), 4),
+            "avg_steps": round(sum(r["steps_count"] for r in s_rows) / len(s_rows), 2),
+            "avg_latency_ms": round(sum(r["latency_ms"] for r in s_rows) / len(s_rows), 2),
+        }
 
     finished_at = datetime.now(UTC).isoformat()
     total_runs = len(all_rows)
@@ -568,9 +670,10 @@ def run_evaluation(
         "started_at": started_at,
         "finished_at": finished_at,
         "aborted_early": aborted_early,
+        "resumed": resume_mode,
         "model_preflight": preflight.to_dict(),
         "runs_per_scenario": args.runs,
-        "total_scenarios": len(scenarios),
+        "total_scenarios": len(grouped),
         "total_runs": total_runs,
         "total_passed": total_passed,
         "overall_pass_rate": round(total_passed / total_runs, 4) if total_runs else 0.0,
@@ -582,10 +685,10 @@ def run_evaluation(
         "total_redundant_calls_blocked": sum(r["redundant_calls_blocked"] for r in all_rows),
         "total_citation_repairs": sum(r["citation_repairs_count"] for r in all_rows),
         "models_used": served_models,
+        "generation_config": generation_config_used,
         "per_scenario": per_scenario_stats,
     }
 
-    csv_path = output_dir / "m4_agent_eval_raw.csv"
     with csv_path.open("w", newline="", encoding="utf-8") as fh:
         fieldnames = list(all_rows[0].keys()) if all_rows else []
         writer = csv.DictWriter(fh, fieldnames=fieldnames)
