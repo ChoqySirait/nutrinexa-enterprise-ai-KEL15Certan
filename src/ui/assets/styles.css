@@ -13,10 +13,12 @@ body.dark,
   --nx-border: #e6e7ec;
   --nx-radius: 12px;
 
-  --nx-outer-bg: #e8e9ed;
-  --nx-shell-bg: #f3f4f6;
-  --nx-surface-muted: #f6f6f7;
-  --nx-pill: #f0f0f0;
+  --nx-outer-bg: #eef2ef;
+  --nx-shell-bg: #f6f8f7;
+  --nx-surface-muted: #f3f6f4;
+  --nx-pill: #eaf0ec;
+  --nx-rail-bg: #0f2922;
+  --nx-rail-accent: #6ee7b7;
   --nx-text-muted: var(--nx-muted);
   --nx-blue: #3b82e0;
   --nx-green: var(--nx-success);
@@ -25,20 +27,20 @@ body.dark,
   --nx-amber-border: var(--nx-accent);
   --nx-amber-text: #92400e;
 
-  --body-background-fill: #e8e9ed !important;
+  --body-background-fill: #eef2ef !important;
   --background-fill-primary: #ffffff !important;
-  --background-fill-secondary: #f6f6f7 !important;
+  --background-fill-secondary: #f3f6f4 !important;
   --block-background-fill: #ffffff !important;
-  --block-border-color: #e6e7ec !important;
+  --block-border-color: #e2e8e5 !important;
   --block-label-text-color: #555555 !important;
   --body-text-color: #111111 !important;
   --body-text-color-subdued: #555555 !important;
-  --border-color-primary: #e6e7ec !important;
+  --border-color-primary: #e2e8e5 !important;
   --input-background-fill: #ffffff !important;
-  --input-border-color: #e6e7ec !important;
-  --button-secondary-background-fill: #f2f2f4 !important;
+  --input-border-color: #e2e8e5 !important;
+  --button-secondary-background-fill: #f1f5f3 !important;
   --button-secondary-text-color: #111111 !important;
-  --color-accent-soft: #f0f0f0 !important;
+  --color-accent-soft: #e6f6f1 !important;
 }
 
 .gradio-container.nx-dark {
@@ -57,6 +59,8 @@ body.dark,
   --nx-shell-bg: #181a20;
   --nx-surface-muted: #272b34;
   --nx-pill: #2d313c;
+  --nx-rail-bg: #0b1f1a;
+  --nx-rail-accent: #34d399;
   --nx-text-muted: var(--nx-muted);
   --nx-amber-bg: #3a2c12;
   --nx-amber-text: #fcd34d;
@@ -84,46 +88,60 @@ body {
 .gradio-container {
   background: var(--nx-shell-bg) !important;
   color: var(--nx-text) !important;
-  max-width: 1420px !important;
+  max-width: 1440px !important;
   margin: 10px auto !important;
   padding: 14px !important;
-  border-radius: 16px !important;
-  box-shadow: 0 18px 50px rgba(40, 50, 70, 0.14), 0 2px 8px rgba(40, 50, 70, 0.06) !important;
+  border-radius: 18px !important;
+  border: 1px solid var(--nx-border) !important;
+  box-shadow: 0 20px 52px rgba(15, 41, 34, 0.12), 0 2px 10px rgba(15, 41, 34, 0.05) !important;
 }
 
 /* Topbar & Status */
 #nx-topbar {
   background: var(--nx-surface);
-  border-radius: var(--nx-radius);
-  padding: 7px 14px;
+  border-radius: 14px;
+  padding: 9px 16px;
   align-items: center !important;
   justify-content: space-between !important;
   gap: 10px;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.03);
-  margin-bottom: 10px;
+  box-shadow: 0 2px 8px rgba(15, 41, 34, 0.04);
+  margin-bottom: 12px;
   border: 1px solid var(--nx-border);
 }
 
 .nx-brand-wrap {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
-.nx-brand-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--nx-text);
-  padding: 4px 10px;
-  border-radius: 18px;
+.nx-brand-logo {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
   background: var(--nx-primary-soft);
   color: var(--nx-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(16, 163, 127, 0.22);
+}
+
+.nx-brand-title {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--nx-text);
 }
 
 .nx-brand-sub {
-  font-size: 12.5px;
-  color: var(--nx-muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--nx-primary-soft);
+  color: var(--nx-primary);
 }
 
 .nx-health-bar {
@@ -153,15 +171,17 @@ body {
   gap: 14px !important;
 }
 
-/* Left Slim Icon Rail */
+/* Left Slim Forest-Emerald Icon Rail */
 #nx-rail-col {
-  flex: 0 0 54px !important;
-  max-width: 54px !important;
-  min-width: 54px !important;
-  background: var(--nx-surface) !important;
-  border-radius: var(--nx-radius) !important;
-  padding: 12px 6px !important;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.03) !important;
+  flex: 0 0 56px !important;
+  max-width: 56px !important;
+  min-width: 56px !important;
+  background: var(--nx-rail-bg) !important;
+  border-radius: 16px !important;
+  padding: 14px 8px !important;
+  gap: 10px !important;
+  align-items: center !important;
+  box-shadow: 0 6px 20px rgba(15, 41, 34, 0.14) !important;
 }
 
 #nx-rail-col > * {
@@ -170,34 +190,40 @@ body {
 }
 
 #nx-rail-new-btn {
-  width: 36px !important;
-  min-width: 36px !important;
-  height: 36px !important;
+  width: 38px !important;
+  min-width: 38px !important;
+  height: 38px !important;
   padding: 0 !important;
-  border-radius: 8px !important;
-  background: #111111 !important;
-  color: #ffffff !important;
-  font-size: 18px !important;
+  border-radius: 999px !important;
+  background: var(--nx-rail-accent) !important;
+  color: #0f2922 !important;
+  font-size: 20px !important;
+  font-weight: 700 !important;
   line-height: 1 !important;
   border: 0 !important;
+  box-shadow: 0 2px 10px rgba(110, 231, 183, 0.3) !important;
+}
+
+#nx-rail-new-btn:hover {
+  filter: brightness(1.06);
 }
 
 .nx-rail-btn {
-  width: 36px !important;
-  min-width: 36px !important;
-  height: 36px !important;
+  width: 38px !important;
+  min-width: 38px !important;
+  height: 38px !important;
   padding: 0 !important;
-  border-radius: 8px !important;
+  border-radius: 10px !important;
   background: transparent !important;
-  color: var(--nx-muted) !important;
+  color: rgba(255, 255, 255, 0.82) !important;
   border: 0 !important;
   box-shadow: none !important;
-  font-size: 15px !important;
+  font-size: 16px !important;
 }
 
 .nx-rail-btn:hover {
-  background: var(--nx-pill) !important;
-  color: var(--nx-text) !important;
+  background: rgba(255, 255, 255, 0.14) !important;
+  color: #ffffff !important;
 }
 
 /* Center Chat Stage */
@@ -226,13 +252,21 @@ body {
   background: transparent !important;
 }
 
-#nx-chatbot .message.user,
+#nx-chatbot .message.user {
+  background: var(--nx-surface-muted) !important;
+  color: var(--nx-text) !important;
+  border-radius: 14px !important;
+  border: 1px solid var(--nx-border) !important;
+  box-shadow: 0 2px 8px rgba(15, 41, 34, 0.03) !important;
+}
+
 #nx-chatbot .message.bot {
   background: var(--nx-surface) !important;
   color: var(--nx-text) !important;
   border-radius: 14px !important;
   border: 1px solid var(--nx-border) !important;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03) !important;
+  border-left: 3.5px solid var(--nx-primary) !important;
+  box-shadow: 0 4px 16px rgba(15, 41, 34, 0.05) !important;
 }
 
 /* Hero Welcome inside empty Chatbot */
@@ -246,35 +280,36 @@ body {
 }
 
 .nx-hero-badge {
-  width: 58px;
-  height: 58px;
-  border-radius: 50%;
-  background: var(--nx-surface);
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  background: var(--nx-primary-soft);
+  border: 1px solid rgba(16, 163, 127, 0.22);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.06);
+  box-shadow: 0 6px 18px rgba(16, 163, 127, 0.12);
 }
 
 .nx-hero-hi {
-  font-size: 22px;
-  font-weight: 400;
-  color: var(--nx-text) !important;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--nx-muted) !important;
 }
 
 .nx-hero-title {
-  font-size: 28px;
-  font-weight: 500;
-  line-height: 1.2;
+  font-size: 25px;
+  font-weight: 600;
+  line-height: 1.25;
   margin: 0;
-  background: linear-gradient(90deg, #888, #333 35%, #111 65%, #777);
+  background: linear-gradient(90deg, #0f2922, #10a37f 55%, #0f2922);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
 }
 
 .nx-dark .nx-hero-title {
-  background: linear-gradient(90deg, #9ca3af, #f3f4f6 40%, #d1d5db 75%, #9ca3af);
+  background: linear-gradient(90deg, #a7f3d0, #34d399 50%, #e5e7eb);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -350,13 +385,13 @@ body {
 }
 
 .nx-chip-action {
-  background: #f2f2f4 !important;
-  color: #333444 !important;
-  border: 0 !important;
-  border-radius: 8px !important;
+  background: var(--nx-surface-muted) !important;
+  color: var(--nx-text) !important;
+  border: 1px solid var(--nx-border) !important;
+  border-radius: 9px !important;
   font-size: 12px !important;
   font-weight: 500 !important;
-  height: 32px !important;
+  height: 33px !important;
 }
 
 .nx-dark .nx-chip-action {
@@ -365,29 +400,39 @@ body {
 }
 
 #nx-send-btn {
-  background: #111111 !important;
+  background: #0f2922 !important;
   color: #ffffff !important;
   border: 0 !important;
-  border-radius: 999px !important;
-  height: 34px !important;
-  font-weight: 500 !important;
+  border-radius: 10px !important;
+  height: 35px !important;
+  font-weight: 600 !important;
+}
+
+#nx-send-btn:hover {
+  background: var(--nx-primary) !important;
 }
 
 /* Right Inspector Panel */
 #nx-inspector-col {
-  flex: 0 0 340px !important;
-  max-width: 340px !important;
-  min-width: 300px !important;
+  flex: 0 0 390px !important;
+  max-width: 390px !important;
+  min-width: 310px !important;
 }
 
 #nx-inspector-tabs {
-  max-height: calc(100vh - 120px);
+  max-height: calc(100vh - 110px);
   overflow-y: auto;
   background: var(--nx-surface) !important;
-  border-radius: var(--nx-radius) !important;
+  border-radius: 14px !important;
   border: 1px solid var(--nx-border) !important;
-  padding: 10px 12px !important;
-  box-shadow: 0 0 12px rgba(0, 0, 0, 0.04) !important;
+  padding: 10px 14px !important;
+  box-shadow: 0 4px 18px rgba(15, 41, 34, 0.05) !important;
+}
+
+#nx-inspector-tabs button[role="tab"][aria-selected="true"] {
+  color: var(--nx-primary) !important;
+  border-bottom-color: var(--nx-primary) !important;
+  font-weight: 600 !important;
 }
 
 .nx-panel-empty,

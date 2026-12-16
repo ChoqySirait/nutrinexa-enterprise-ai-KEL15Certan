@@ -28,12 +28,13 @@ _STYLES_PATH = Path(__file__).resolve().parent / "assets" / "styles.css"
 PASTIS_PLACEHOLDER_HTML = """
 <div class="nx-hero">
   <div class="nx-hero-badge" aria-hidden="true">
-    <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#10142a" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M10 5c1 6 3 8 9 9-6 1-8 3-9 9-1-6-3-8-9-9 6-1 8-3 9-9zM19 2v6M16 5h6"/>
+    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#10a37f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/>
+      <path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/>
     </svg>
   </div>
   <div class="nx-hero-hi">Halo Tim NutriNexa</div>
-  <h2 class="nx-hero-title">Let’s Start a Smart Conversation</h2>
+  <h2 class="nx-hero-title">Asisten Operasional Dapur Zero-Waste</h2>
   <p class="nx-hero-sub">
     Optimalkan menu zero-waste, cek stok FEFO, substitusi nutrisi, dan verifikasi SOP dapur.
   </p>
@@ -114,6 +115,12 @@ def build_demo(
             gr.HTML(
                 value=(
                     "<div class='nx-brand-wrap'>"
+                    "<span class='nx-brand-logo' aria-hidden='true'>"
+                    "<svg width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'>"
+                    "<path d='M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z'/>"
+                    "<path d='M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12'/>"
+                    "</svg>"
+                    "</span>"
                     f"<span class='nx-brand-title'>{html.escape(APP_TITLE)}</span>"
                     f"<span class='nx-brand-sub'>{html.escape(APP_SUBTITLE)}</span>"
                     "</div>"
@@ -147,7 +154,7 @@ def build_demo(
                     value=[],
                     label="Percakapan NutriNexa",
                     show_label=False,
-                    height=370,
+                    height=440,
                     layout="bubble",
                     placeholder=PASTIS_PLACEHOLDER_HTML,
                     buttons=["copy", "copy_all"],
@@ -363,6 +370,28 @@ def build_demo(
             concurrency_id="settings",
         )
 
-        demo.load(fn=None, inputs=None, outputs=None, js=LIGHT_INIT_JS)
+        _cite_nav_js = (
+            "() => {"
+            f"({LIGHT_INIT_JS})();"
+            "if (!window.__nxCiteListener) {"
+            "  window.__nxCiteListener = true;"
+            "  document.addEventListener('click', (e) => {"
+            "    const link = e.target && e.target.closest ? e.target.closest('a.nx-cite') : null;"
+            "    if (!link) return;"
+            "    const href = link.getAttribute('href') || '';"
+            "    if (!href.startsWith('#nx-src-')) return;"
+            "    const srcTab = document.querySelector('#nx-tab-sources-button') || "
+            "      Array.from(document.querySelectorAll('#nx-inspector-tabs button[role=\"tab\"]'))"
+            "        .find((b) => b.textContent && b.textContent.trim().startsWith('Sumber'));"
+            "    if (srcTab) srcTab.click();"
+            "    setTimeout(() => {"
+            "      const target = document.querySelector(href);"
+            "      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });"
+            "    }, 60);"
+            "  });"
+            "}"
+            "}"
+        )
+        demo.load(fn=None, inputs=None, outputs=None, js=_cite_nav_js)
 
     return demo
