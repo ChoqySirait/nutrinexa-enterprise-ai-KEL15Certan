@@ -121,10 +121,23 @@ summary.nx-trace-head:hover {
 
 .nx-trace-stage {
   padding: 7px 9px;
-  border-radius: 8px;
+  border-radius: 0 8px 8px 0;
   background: var(--nx-surface-muted);
   border: 1px solid var(--nx-border);
+  border-left: 3px solid var(--nx-border);
   overflow-wrap: anywhere;
+}
+
+.nx-trace-stage-thought {
+  border-left-color: var(--nx-muted);
+}
+
+.nx-trace-stage-action {
+  border-left-color: var(--nx-primary);
+}
+
+.nx-trace-stage-obs {
+  border-left-color: var(--nx-success);
 }
 
 .nx-trace-stage-label {
@@ -174,6 +187,7 @@ summary.nx-trace-head:hover {
 
 .nx-trace-obs-err {
   border-color: var(--nx-danger);
+  border-left-color: var(--nx-danger);
 }
 
 .nx-trace-meta {
@@ -257,7 +271,7 @@ def _render_action_stage(step: StepView, matched_call: ToolCallView | None) -> s
                 "</div>"
             )
         return (
-            "<div class='nx-trace-stage'>"
+            "<div class='nx-trace-stage nx-trace-stage-action'>"
             f"<div class='nx-trace-stage-label'>Action ({src_label})</div>"
             f"<div class='nx-trace-action'>{tool_html}{args_html}{err_code_html}</div>"
             "</div>"
@@ -269,7 +283,7 @@ def _render_action_stage(step: StepView, matched_call: ToolCallView | None) -> s
         else "Menunggu keputusan alat atau jawaban akhir..."
     )
     return (
-        "<div class='nx-trace-stage'>"
+        "<div class='nx-trace-stage nx-trace-stage-action'>"
         "<div class='nx-trace-stage-label'>Action</div>"
         f"<div class='nx-trace-action'>{action_label}</div>"
         "</div>"
@@ -282,7 +296,11 @@ def _render_observation_stage(step: StepView) -> str:
 
     status_tag = "ERROR" if step.is_error else ("OK" if step.finished else "PROSES")
     cat_part = f" · {html.escape(step.error_category)}" if step.error_category else ""
-    stage_cls = "nx-trace-stage nx-trace-obs-err" if step.is_error else "nx-trace-stage"
+    stage_cls = (
+        "nx-trace-stage nx-trace-stage-obs nx-trace-obs-err"
+        if step.is_error
+        else "nx-trace-stage nx-trace-stage-obs"
+    )
     body = (
         html.escape(step.observation_summary)
         if step.observation_summary
@@ -353,7 +371,7 @@ def render_trace_panel(state: RunViewState | None) -> str:
         )
         thought_text = step.thought or "Menjalankan langkah penalaran..."
         thought_html = (
-            "<div class='nx-trace-stage'>"
+            "<div class='nx-trace-stage nx-trace-stage-thought'>"
             "<div class='nx-trace-stage-label'>Thought</div>"
             f"<div class='nx-trace-thought'>{html.escape(thought_text)}</div>"
             "</div>"

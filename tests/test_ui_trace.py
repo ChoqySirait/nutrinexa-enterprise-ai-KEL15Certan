@@ -51,8 +51,11 @@ def test_render_trace_panel_empty_and_details_accordion() -> None:
     assert "Langkah 1" in html_out
     assert "Langkah 2" in html_out
     assert "Thought" in html_out
+    assert "nx-trace-stage-thought" in html_out
     assert "Action (mcp)" in html_out
+    assert "nx-trace-stage-action" in html_out
     assert "Observation [OK]" in html_out
+    assert "nx-trace-stage-obs" in html_out
     assert "FINAL_ANSWER" in html_out
     assert "gemini-2.5-flash" in html_out
     assert "&quot;limit&quot;: 10" in html_out

@@ -74,12 +74,46 @@ CSS = """
   margin-bottom: 10px;
 }
 
+.nx-src-audit-ok {
+  background: var(--nx-primary-soft);
+  border-color: var(--nx-primary);
+}
+
+.nx-src-audit-warn {
+  background: var(--nx-amber-bg);
+  border-color: var(--nx-amber-border);
+}
+
 .nx-src-audit-detail {
   margin-top: 6px;
   font-size: 11.5px;
   color: var(--nx-muted);
   line-height: 1.45;
   overflow-wrap: anywhere;
+}
+
+.nx-src-meter {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--nx-surface-muted);
+  border: 1px solid var(--nx-border);
+  overflow: hidden;
+  margin: 6px 0 7px 0;
+}
+
+.nx-src-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--nx-primary);
+}
+
+.nx-src-meter-abstain {
+  background: var(--nx-accent);
+}
+
+.nx-src-meter-reject {
+  background: var(--nx-danger);
 }
 
 .nx-src-section {
@@ -195,10 +229,10 @@ def linkify_citations(answer: str, cited: list[SourceCard], *, as_html: bool = T
 def _format_audit_text(audit: AuditView, replaced_reason: str | None) -> tuple[str, str]:
     if audit.grounding_verified is True:
         variant_cls = "nx-audit nx-audit-ok"
-        parts = [AUDIT_LABELS[True].format(count=audit.verified_citations_count)]
+        parts = [f"✓ {AUDIT_LABELS[True].format(count=audit.verified_citations_count)}"]
     elif audit.grounding_verified is False:
         variant_cls = "nx-audit nx-audit-warn"
-        parts = [AUDIT_LABELS[False]]
+        parts = [f"⚠ {AUDIT_LABELS[False]}"]
         if audit.unverified_refs:
             parts.append(f"{len(audit.unverified_refs)} sitasi tak terverifikasi")
         if audit.unsupported_numbers:
@@ -245,7 +279,12 @@ def _render_audit_summary_box(state: RunViewState) -> str:
         details.append(f"<div><b>Kebijakan dirujuk:</b> {pols}</div>")
 
     detail_html = f"<div class='nx-src-audit-detail'>{''.join(details)}</div>" if details else ""
-    return f"<div class='nx-src-audit-box'>{badge_html}{detail_html}</div>"
+    box_cls = "nx-src-audit-box"
+    if audit.grounding_verified is True:
+        box_cls = "nx-src-audit-box nx-src-audit-ok"
+    elif audit.grounding_verified is False:
+        box_cls = "nx-src-audit-box nx-src-audit-warn"
+    return f"<div class='{box_cls}'>{badge_html}{detail_html}</div>"
 
 
 def _render_zone_badge(decision: str) -> str:
@@ -258,9 +297,23 @@ def _render_zone_badge(decision: str) -> str:
 
 def _render_source_card(card: SourceCard, *, anchor: bool) -> str:
     sim_label = f"{card.similarity * 100:.1f}%" if card.similarity is not None else "Tersedia"
+    norm_dec = card.decision.strip().lower()
+    meter_html = ""
+    if card.similarity is not None:
+        pct = max(0.0, min(100.0, float(card.similarity) * 100.0))
+        fill_mod = (
+            " nx-src-meter-abstain"
+            if norm_dec == "abstain"
+            else (" nx-src-meter-reject" if norm_dec == "reject" else "")
+        )
+        meter_html = (
+            "<div class='nx-src-meter' aria-hidden='true'>"
+            f"<div class='nx-src-meter-fill{fill_mod}' style='width: {pct:.1f}%;'></div>"
+            "</div>"
+        )
     id_attr = f" id='nx-src-{int(card.index)}' tabindex='-1'" if anchor else ""
     card_cls = "nx-card nx-src-card" if anchor else "nx-card nx-src-card nx-src-card-secondary"
-    sim_cls = "nx-badge nx-badge-ok" if card.decision.strip().lower() == "accept" else "nx-badge"
+    sim_cls = "nx-badge nx-badge-ok" if norm_dec == "accept" else "nx-badge"
     zone_badge = _render_zone_badge(card.decision)
     cat_part = f" · {html.escape(card.category)}" if card.category else ""
     index_prefix = f"<span class='nx-src-index'>[{int(card.index)}]</span>" if anchor else ""
@@ -275,6 +328,7 @@ def _render_source_card(card: SourceCard, *, anchor: bool) -> str:
         f"<span class='nx-card-title'>{index_prefix}{html.escape(card.title)}</span>"
         f"<span class='nx-src-badges'>{zone_badge}<span class='{sim_cls}'>{html.escape(sim_label)}</span></span>"
         f"</div>"
+        f"{meter_html}"
         f"<div class='nx-card-meta'>"
         f"<span class='nx-code-inline'>{html.escape(card.source_id)} | {html.escape(card.chunk_id)}</span>"
         f"{cat_part}"

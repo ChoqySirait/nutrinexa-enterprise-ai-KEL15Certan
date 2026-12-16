@@ -133,6 +133,8 @@ def test_render_sources_panel_renders_zones_snippets_and_mcp_policies() -> None:
     assert "Sumber Disitasi" in panel
     assert "id='nx-src-1'" in panel
     assert "89.1%" in panel
+    assert "width: 89.1%;" in panel
+    assert "nx-src-audit-ok" in panel
     assert ">Accept<" in panel
     assert "Bahan dengan masa simpan terdekat keluar lebih dahulu." in panel
 
