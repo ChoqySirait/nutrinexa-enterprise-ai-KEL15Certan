@@ -1,14 +1,14 @@
 """
 NutriNexa Enterprise AI — Dashboard Web Interaktif Gradio (Milestone T05).
 
-Kerangka aplikasi `app.py` berbasis `gr.Blocks` + `gr.Chatbot` dengan estetika
-terinspirasi Claude Desktop:
-- Sidebar lipat (`gr.Sidebar`) untuk sesi baru, pengaturan agen, dan toggle tema
-- Kolom kiri: alur percakapan, panel persetujuan alat (HITL), dan composer kontrol
-  (Kirim, Stop, Ulangi, Sesi Baru)
-- Kolom kanan: panel inspector bergaya Artifacts berisi 3 tab
-  (Sumber, Jejak Penalaran, Status Alat)
-- Responsif untuk desktop & HP dengan alur event defensif berbasis `gr.State`
+Mengadopsi gaya visual bersih Pastis AI Centred (topbar putih, left icon rail,
+centered chat stage dengan hero & floating composer, serta right inspector panel)
+yang dipadukan dengan seluruh kontrol interaksi Milestone 5:
+- Tata letak utama: Chat | Tab Sumber, Jejak Penalaran, Status Alat
+- Kontrol Kirim, Stop, Ulangi, Sesi Baru
+- Panel Persetujuan Alat (Human-in-the-Loop)
+- Pengaturan & Toggle Tema via `gr.Sidebar`
+- Responsif Desktop & HP + alur event defensif berbasis `gr.State`
 """
 
 from __future__ import annotations
@@ -78,232 +78,317 @@ QUICK_PROMPTS: list[list[str]] = [
     ["Apa aturan SOP penyimpanan dingin & rotasi FEFO untuk bahan segar?"],
 ]
 
-CLAUDE_PLACEHOLDER_HTML = """
-<div class="nx-welcome">
-  <div class="nx-welcome-badge">NutriNexa Enterprise AI</div>
-  <h2>Asisten Gizi, SOP Dapur &amp; Optimasi Zero-Waste</h2>
-  <p>
-    Ajukan pertanyaan seputar stok bahan, substitusi nutrisi, optimasi menu katering,
-    atau regulasi SOP pangan. Pantau sitasi sumber, jejak penalaran ReAct, dan status
-    alat secara langsung di panel kanan.
+PASTIS_PLACEHOLDER_HTML = """
+<div class="nx-hero">
+  <div class="nx-hero-badge" aria-hidden="true">
+    <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#10142a" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10 5c1 6 3 8 9 9-6 1-8 3-9 9-1-6-3-8-9-9 6-1 8-3 9-9zM19 2v6M16 5h6"/>
+    </svg>
+  </div>
+  <div class="nx-hero-hi">Halo Tim NutriNexa</div>
+  <h2 class="nx-hero-title">Let’s Start a Smart Conversation</h2>
+  <p class="nx-hero-sub">
+    Optimalkan menu zero-waste, cek stok FEFO, substitusi nutrisi, dan verifikasi SOP dapur.
   </p>
 </div>
 """
 
-CLAUDE_THEME = gr.themes.Soft(
-    primary_hue=gr.themes.colors.emerald,
-    secondary_hue=gr.themes.colors.stone,
-    neutral_hue=gr.themes.colors.stone,
-    font=[gr.themes.GoogleFont("Inter"), "system-ui", "sans-serif"],
+PASTIS_THEME = gr.themes.Base(
+    primary_hue=gr.themes.colors.neutral,
+    secondary_hue=gr.themes.colors.blue,
+    neutral_hue=gr.themes.colors.gray,
+    font=[gr.themes.GoogleFont("Geist"), gr.themes.GoogleFont("Inter"), "system-ui", "sans-serif"],
     font_mono=[gr.themes.GoogleFont("JetBrains Mono"), "monospace"],
 ).set(
-    body_background_fill="#FAF9F5",
-    body_background_fill_dark="#1A1918",
-    block_background_fill="#FFFFFF",
-    block_background_fill_dark="#232220",
-    block_border_color="#E6E4DD",
-    block_border_color_dark="#34322F",
-    block_radius="14px",
-    button_primary_background_fill="#0F766E",
-    button_primary_background_fill_hover="#115E59",
-    button_primary_background_fill_dark="#10B981",
-    button_primary_text_color="#FFFFFF",
-    button_primary_text_color_dark="#0B1110",
+    body_background_fill="#e8e9ed",
+    body_background_fill_dark="#e8e9ed",
+    block_background_fill="#ffffff",
+    block_background_fill_dark="#ffffff",
+    block_border_color="#ececef",
+    block_border_color_dark="#ececef",
+    block_radius="12px",
+    input_background_fill="#ffffff",
+    input_background_fill_dark="#ffffff",
+    button_primary_background_fill="#111111",
+    button_primary_background_fill_hover="#000000",
+    button_primary_background_fill_dark="#111111",
+    button_primary_text_color="#ffffff",
+    button_primary_text_color_dark="#ffffff",
 )
 
 CUSTOM_CSS = """
-:root {
-  --nx-bg: #FAF9F5;
-  --nx-surface: #FFFFFF;
-  --nx-surface-muted: #F3F1EA;
-  --nx-border: #E5E3DC;
-  --nx-text: #1F1E1D;
-  --nx-text-muted: #6B6964;
-  --nx-accent: #0F766E;
-  --nx-amber-bg: #FEF3C7;
-  --nx-amber-border: #F59E0B;
-  --nx-amber-text: #92400E;
-  --nx-ok-bg: #D1FAE5;
-  --nx-ok-text: #065F46;
-  --nx-err-bg: #FEE2E2;
-  --nx-err-text: #991B1B;
+:root,
+.dark {
+  --nx-outer-bg: #e8e9ed;
+  --nx-shell-bg: #f3f4f6;
+  --nx-surface: #ffffff;
+  --nx-surface-muted: #f6f6f7;
+  --nx-pill: #f0f0f0;
+  --nx-border: #ececef;
+  --nx-text: #111111;
+  --nx-text-muted: #555555;
+  --nx-blue: #3b82e0;
+  --nx-green: #19b866;
+  --nx-red: #fa6466;
+  --nx-amber-bg: #fef3c7;
+  --nx-amber-border: #f59e0b;
+  --nx-amber-text: #92400e;
+  --nx-ok-bg: #e8f8ef;
+  --nx-ok-text: #128048;
+  --nx-err-bg: #fde8e8;
+  --nx-err-text: #c53030;
 }
 
-.dark {
-  --nx-bg: #1A1918;
-  --nx-surface: #232220;
-  --nx-surface-muted: #2B2A27;
-  --nx-border: #363430;
-  --nx-text: #ECEBE4;
-  --nx-text-muted: #A3A098;
-  --nx-accent: #10B981;
-  --nx-amber-bg: #3A2C12;
-  --nx-amber-border: #D97706;
-  --nx-amber-text: #FCD34D;
-  --nx-ok-bg: #12352A;
-  --nx-ok-text: #6EE7B7;
-  --nx-err-bg: #3B1818;
-  --nx-err-text: #FCA5A5;
+.gradio-container.nx-dark {
+  --nx-outer-bg: #111318;
+  --nx-shell-bg: #181a20;
+  --nx-surface: #20232b;
+  --nx-surface-muted: #272b34;
+  --nx-pill: #2d313c;
+  --nx-border: #323642;
+  --nx-text: #f1f3f5;
+  --nx-text-muted: #a0a6b2;
+  --nx-amber-bg: #3a2c12;
+  --nx-amber-text: #fcd34d;
+  --nx-ok-bg: #12352a;
+  --nx-ok-text: #6ee7b7;
+  --nx-err-bg: #3b1818;
+  --nx-err-text: #fca5a5;
+}
+
+body,
+.dark body {
+  background: var(--nx-outer-bg) !important;
+  color: var(--nx-text) !important;
 }
 
 .gradio-container {
-  background: var(--nx-bg) !important;
+  background: var(--nx-shell-bg) !important;
   color: var(--nx-text) !important;
-  max-width: 1480px !important;
-  margin: 0 auto !important;
-  padding: 10px 14px !important;
+  max-width: 1420px !important;
+  margin: 12px auto !important;
+  padding: 14px !important;
+  border-radius: 16px !important;
+  box-shadow: 0 18px 50px rgba(40, 50, 70, 0.14), 0 2px 8px rgba(40, 50, 70, 0.06) !important;
 }
 
-#nx-header {
+/* Top Navigation Bar (Pastis style) */
+#nx-topbar {
+  background: var(--nx-surface);
+  border-radius: 12px;
+  padding: 7px 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 14px;
-  background: var(--nx-surface);
-  border: 1px solid var(--nx-border);
-  border-radius: 12px;
-  margin-bottom: 8px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.03);
+  margin-bottom: 10px;
 }
 
-.nx-brand {
+.nx-nav-group {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
-.nx-logo {
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  background: var(--nx-accent);
-  color: #FFFFFF;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 14px;
-  flex-shrink: 0;
-}
-
-.nx-title {
-  font-weight: 650;
-  font-size: 14.5px;
-  color: var(--nx-text);
-  line-height: 1.2;
-}
-
-.nx-subtitle {
-  font-size: 11.5px;
+.nx-nav-pill {
+  font-size: 13px;
   color: var(--nx-text-muted);
+  padding: 6px 14px;
+  border-radius: 18px;
+  font-weight: 400;
 }
 
-.nx-status-pill {
+.nx-nav-pill.on {
+  background: var(--nx-pill);
+  color: var(--nx-text);
+  font-weight: 500;
+}
+
+.nx-status-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
-  border-radius: 999px;
+  padding: 5px 12px;
+  border-radius: 18px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   background: var(--nx-surface-muted);
   color: var(--nx-text);
   border: 1px solid var(--nx-border);
 }
 
-#nx-main-row {
-  height: calc(100vh - 94px);
-  min-height: 500px;
-  align-items: stretch !important;
-  gap: 12px !important;
+.nx-dot-live {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #3cc76a;
+  display: inline-block;
 }
 
+/* Main Workspace Row */
+#nx-main-row {
+  height: calc(100vh - 112px);
+  min-height: 520px;
+  align-items: stretch !important;
+  gap: 14px !important;
+}
+
+/* Left Slim Icon Rail */
+#nx-rail-col {
+  flex: 0 0 54px !important;
+  max-width: 54px !important;
+  min-width: 54px !important;
+  background: var(--nx-surface);
+  border-radius: 12px;
+  padding: 12px 6px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  gap: 10px !important;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.03);
+}
+
+#nx-rail-new-btn {
+  width: 34px !important;
+  min-width: 34px !important;
+  height: 34px !important;
+  padding: 0 !important;
+  border-radius: 8px !important;
+  background: #111111 !important;
+  color: #ffffff !important;
+  font-size: 18px !important;
+  line-height: 1 !important;
+  border: 0 !important;
+}
+
+.nx-rail-btn {
+  width: 34px !important;
+  min-width: 34px !important;
+  height: 34px !important;
+  padding: 0 !important;
+  border-radius: 8px !important;
+  background: transparent !important;
+  color: var(--nx-text-muted) !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  font-size: 15px !important;
+}
+
+.nx-rail-btn:hover {
+  background: var(--nx-pill) !important;
+  color: var(--nx-text) !important;
+}
+
+/* Center Chat Stage */
 #nx-chat-col {
   min-width: 0;
   height: 100%;
   display: flex !important;
   flex-direction: column !important;
-  gap: 8px !important;
-}
-
-#nx-inspector-col {
-  min-width: 0;
-  height: 100%;
-  display: flex !important;
-  flex-direction: column !important;
+  align-items: center !important;
+  gap: 10px !important;
+  padding: 0 6px !important;
 }
 
 #nx-chatbot {
+  width: 100% !important;
+  max-width: 800px !important;
   flex: 1 1 auto !important;
   min-height: 220px !important;
   height: 100% !important;
-  border-radius: 14px !important;
-  border: 1px solid var(--nx-border) !important;
-  background: var(--nx-surface) !important;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
 }
 
-.nx-welcome {
-  max-width: 500px;
-  margin: 24px auto;
-  padding: 16px 20px;
+#nx-chatbot .wrapper,
+#nx-chatbot .message-wrap {
+  background: transparent !important;
+}
+
+#nx-chatbot .message.user {
+  background: var(--nx-surface) !important;
+  color: var(--nx-text) !important;
+  border-radius: 14px !important;
+  border: 1px solid var(--nx-border) !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03) !important;
+}
+
+#nx-chatbot .message.bot {
+  background: var(--nx-surface) !important;
+  color: var(--nx-text) !important;
+  border-radius: 14px !important;
+  border: 1px solid var(--nx-border) !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03) !important;
+}
+
+/* Hero Welcome inside empty Chatbot */
+.nx-hero {
   text-align: center;
+  padding: 28px 16px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.nx-hero-badge {
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  background: var(--nx-surface);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.06);
+}
+
+.nx-hero-hi {
+  font-size: 24px;
+  font-weight: 400;
   color: var(--nx-text);
 }
 
-.nx-welcome-badge {
-  display: inline-block;
-  padding: 4px 12px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 600;
-  background: var(--nx-surface-muted);
-  color: var(--nx-accent);
-  border: 1px solid var(--nx-border);
-  margin-bottom: 10px;
+.nx-hero-title {
+  font-size: 30px;
+  font-weight: 500;
+  line-height: 1.2;
+  margin: 0;
+  background: linear-gradient(90deg, #888, #333 35%, #111 65%, #777);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
-.nx-welcome h2 {
-  font-size: 19px;
-  font-weight: 650;
-  margin: 0 0 8px 0;
+.nx-dark .nx-hero-title {
+  background: linear-gradient(90deg, #9ca3af, #f3f4f6 40%, #d1d5db 75%, #9ca3af);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
-.nx-welcome p {
-  font-size: 13px;
-  line-height: 1.5;
+.nx-hero-sub {
+  font-size: 13.5px;
   color: var(--nx-text-muted);
+  max-width: 480px;
   margin: 0;
 }
 
-#nx-composer {
-  flex: 0 0 auto;
-  background: var(--nx-surface);
-  border: 1px solid var(--nx-border);
-  border-radius: 14px;
-  padding: 8px 10px;
-  margin-top: 0;
-}
-
-#nx-examples {
-  flex: 0 0 auto;
-  margin-top: 0 !important;
-}
-
-#nx-examples .gallery {
-  gap: 6px !important;
-}
-
+/* Approval Panel */
 #nx-approval-panel {
+  width: 100% !important;
+  max-width: 800px !important;
   flex: 0 0 auto;
-  background: var(--nx-amber-bg);
-  border: 1px solid var(--nx-amber-border);
-  border-radius: 12px;
-  padding: 10px 12px;
-  margin-top: 0;
+  background: var(--nx-amber-bg) !important;
+  border: 1px solid var(--nx-amber-border) !important;
+  border-radius: 14px !important;
+  padding: 10px 14px !important;
 }
 
 .nx-approval-title {
-  font-weight: 650;
+  font-weight: 600;
   font-size: 13px;
   color: var(--nx-amber-text);
   margin-bottom: 4px;
@@ -322,35 +407,146 @@ CUSTOM_CSS = """
   margin-top: 6px;
   overflow-x: auto;
   font-size: 11.5px;
-  max-height: 120px;
+  max-height: 110px;
+}
+
+/* Floating White Pastis Composer */
+#nx-composer {
+  width: 100% !important;
+  max-width: 800px !important;
+  flex: 0 0 auto;
+  background: var(--nx-surface) !important;
+  border-radius: 18px !important;
+  border: 1px solid var(--nx-border) !important;
+  padding: 10px 14px !important;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.04) !important;
+}
+
+#nx-composer textarea {
+  background: transparent !important;
+  color: var(--nx-text) !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  font-size: 14px !important;
+}
+
+#nx-composer .block {
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+}
+
+.nx-composer-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px !important;
+  margin-top: 6px !important;
+}
+
+.nx-chip-action {
+  background: #f2f2f4 !important;
+  color: #333444 !important;
+  border: 0 !important;
+  border-radius: 8px !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  height: 32px !important;
+}
+
+.nx-dark .nx-chip-action {
+  background: #2d313c !important;
+  color: #e5e7eb !important;
+}
+
+#nx-send-btn {
+  background: #111111 !important;
+  color: #ffffff !important;
+  border: 0 !important;
+  border-radius: 999px !important;
+  height: 34px !important;
+  font-weight: 500 !important;
+}
+
+#nx-examples {
+  width: 100% !important;
+  max-width: 800px !important;
+  flex: 0 0 auto;
+}
+
+/* Right Inspector Panel (Pastis Node Status card style) */
+#nx-inspector-col {
+  flex: 0 0 340px !important;
+  max-width: 340px !important;
+  min-width: 300px !important;
+  height: 100%;
+  display: flex !important;
+  flex-direction: column !important;
 }
 
 #nx-inspector-tabs {
   flex: 1 1 auto;
   height: 100%;
   overflow-y: auto;
-  background: var(--nx-surface);
-  border: 1px solid var(--nx-border);
-  border-radius: 14px;
-  padding: 8px 10px;
+  background: var(--nx-surface) !important;
+  border-radius: 12px !important;
+  border: 1px solid var(--nx-border) !important;
+  padding: 10px 12px !important;
+  box-shadow: 0 0 12px rgba(0, 0, 0, 0.04) !important;
 }
 
 .nx-panel-empty {
-  padding: 28px 14px;
+  padding: 24px 14px;
   text-align: center;
   color: var(--nx-text-muted);
-  font-size: 13px;
+  font-size: 12.5px;
   border: 1px dashed var(--nx-border);
   border-radius: 10px;
   margin-top: 8px;
 }
 
 .nx-card {
-  background: var(--nx-surface-muted);
+  background: var(--nx-surface);
   border: 1px solid var(--nx-border);
   border-radius: 10px;
+  padding: 11px 12px;
+  margin-bottom: 9px;
+  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.04);
+}
+
+.nx-pill-card {
+  background: var(--nx-surface-muted);
+  border-radius: 10px;
   padding: 10px 12px;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+}
+
+.nx-progress-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--nx-text);
+  margin-bottom: 5px;
+}
+
+.nx-progress-track {
+  width: 100%;
+  height: 10px;
+  background: #e4e4e4;
+  border-radius: 6px;
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+
+.nx-progress-fill {
+  height: 100%;
+  background: repeating-linear-gradient(55deg, #111 0 2px, #777 2px 3.5px);
+  border-radius: 6px 0 0 6px;
 }
 
 .nx-card-head {
@@ -362,75 +558,79 @@ CUSTOM_CSS = """
 }
 
 .nx-card-title {
-  font-weight: 600;
-  font-size: 13px;
+  font-weight: 500;
+  font-size: 13.5px;
   color: var(--nx-text);
 }
 
 .nx-card-meta {
   font-size: 11.5px;
   color: var(--nx-text-muted);
+  line-height: 1.45;
 }
 
 .nx-badge {
   display: inline-block;
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: 5px;
   font-size: 11px;
-  font-weight: 600;
-  background: var(--nx-surface);
-  border: 1px solid var(--nx-border);
+  font-weight: 500;
+  background: var(--nx-pill);
   color: var(--nx-text);
 }
 
 .nx-badge-ok {
-  background: var(--nx-ok-bg);
-  color: var(--nx-ok-text);
-  border-color: transparent;
+  background: var(--nx-green);
+  color: #ffffff;
 }
 
 .nx-badge-err {
-  background: var(--nx-err-bg);
-  color: var(--nx-err-text);
-  border-color: transparent;
+  background: var(--nx-red);
+  color: #ffffff;
 }
 
 .nx-badge-wait {
   background: var(--nx-amber-bg);
   color: var(--nx-amber-text);
-  border-color: transparent;
 }
 
 .nx-code-inline {
   font-family: monospace;
   font-size: 11.5px;
-  background: var(--nx-surface);
+  background: var(--nx-surface-muted);
   padding: 2px 6px;
-  border-radius: 6px;
+  border-radius: 5px;
   border: 1px solid var(--nx-border);
 }
 
-@media (max-width: 768px) {
-  #nx-header {
-    flex-direction: column;
-    align-items: flex-start;
-  }
+.nx-insight-box {
+  background: var(--nx-surface-muted);
+  border: 1px solid var(--nx-border);
+  border-radius: 10px;
+  padding: 12px;
+  margin-top: 10px;
+}
+
+@media (max-width: 1024px) {
   #nx-main-row {
     height: auto;
     min-height: 0;
   }
+  #nx-rail-col {
+    flex: 0 0 100% !important;
+    max-width: 100% !important;
+    flex-direction: row !important;
+    justify-content: space-around !important;
+    padding: 8px !important;
+  }
   #nx-chat-col, #nx-inspector-col {
+    flex: 0 0 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
     height: auto;
   }
   #nx-chatbot {
-    height: 360px !important;
-  }
-  #nx-inspector-tabs {
-    min-height: 280px;
-    height: auto;
-  }
-  .nx-action-row {
-    gap: 6px !important;
+    height: 380px !important;
   }
 }
 """
@@ -438,14 +638,13 @@ CUSTOM_CSS = """
 THEME_TOGGLE_JS = """
 (currentTheme, sessionState) => {
   const nextTheme = currentTheme === "dark" ? "light" : "dark";
-  const root = document.documentElement;
-  const body = document.body;
-  if (nextTheme === "dark") {
-    root.classList.add("dark");
-    body.classList.add("dark");
-  } else {
-    root.classList.remove("dark");
-    body.classList.remove("dark");
+  const container = document.querySelector(".gradio-container");
+  if (container) {
+    if (nextTheme === "dark") {
+      container.classList.add("nx-dark");
+    } else {
+      container.classList.remove("nx-dark");
+    }
   }
   return [nextTheme, sessionState];
 }
@@ -488,21 +687,23 @@ def create_initial_state() -> dict[str, Any]:
 def render_header_status(status_text: str) -> str:
     safe_status = html.escape(status_text)
     return f"""
-    <div id="nx-header">
-      <div class="nx-brand">
-        <div class="nx-logo">N</div>
-        <div>
-          <div class="nx-title">NutriNexa Enterprise AI</div>
-          <div class="nx-subtitle">Zero-Waste Culinary, Nutrition &amp; SOP Assistant</div>
-        </div>
+    <div id="nx-topbar">
+      <div class="nx-nav-group">
+        <span class="nx-nav-pill">Dashboard</span>
+        <span class="nx-nav-pill on">NutriNexa AI</span>
+        <span class="nx-nav-pill">SOP &amp; Gizi</span>
+        <span class="nx-nav-pill">Menu Optimizer</span>
+        <span class="nx-nav-pill">History</span>
       </div>
-      <div class="nx-status-pill">● {safe_status}</div>
+      <div class="nx-nav-group">
+        <span class="nx-status-chip"><span class="nx-dot-live"></span> {safe_status}</span>
+      </div>
     </div>
     """
 
 
 def render_sources_html(sources: list[dict[str, Any]]) -> str:
-    """Merender kartu sitasi sumber untuk Tab Sumber."""
+    """Merender kartu sitasi sumber untuk Tab Sumber dengan gaya kartu Pastis."""
     if not sources:
         return (
             '<div class="nx-panel-empty">'
@@ -519,7 +720,7 @@ def render_sources_html(sources: list[dict[str, Any]]) -> str:
         section = html.escape(str(src.get("section_title", "")))
         snippet = html.escape(str(src.get("snippet", "")))
         similarity = src.get("similarity")
-        sim_label = f"{float(similarity) * 100:.1f}% match" if similarity is not None else "Verified"
+        sim_label = f"{float(similarity) * 100:.1f}%" if similarity is not None else "Verified"
         page_start = src.get("page_start")
         page_info = f"Hal. {page_start}" if page_start is not None else "Korpus Internal"
 
@@ -535,7 +736,7 @@ def render_sources_html(sources: list[dict[str, Any]]) -> str:
                 &nbsp;·&nbsp; {html.escape(page_info)}
                 {f" · {section}" if section else ""}
               </div>
-              {f'<p style="margin:6px 0 0 0;font-size:12.5px;">{snippet}</p>' if snippet else ""}
+              {f'<p style="margin:6px 0 0 0;font-size:12px;color:var(--nx-text-muted);">{snippet}</p>' if snippet else ""}
             </div>
             """
         )
@@ -571,7 +772,7 @@ def render_reasoning_html(steps: list[dict[str, Any]]) -> str:
         if action_name:
             args_str = html.escape(json.dumps(action_input or {}, ensure_ascii=False))
             action_html = (
-                f'<div class="nx-card-meta" style="margin-top:4px;">'
+                f'<div class="nx-card-meta" style="margin-top:5px;">'
                 f'<b>Action:</b> <span class="nx-code-inline">{html.escape(str(action_name))}</span> '
                 f'<span class="nx-code-inline">{args_str}</span></div>'
             )
@@ -586,7 +787,7 @@ def render_reasoning_html(steps: list[dict[str, Any]]) -> str:
                   <span class="nx-card-meta">&nbsp;{float(latency):.0f} ms</span>
                 </span>
               </div>
-              <div style="font-size:12.5px;"><b>Thought:</b> {thought}</div>
+              <div style="font-size:12.5px;color:var(--nx-text);"><b>Thought:</b> {thought}</div>
               {action_html}
             </div>
             """
@@ -595,11 +796,30 @@ def render_reasoning_html(steps: list[dict[str, Any]]) -> str:
 
 
 def render_tools_html(tool_statuses: list[dict[str, str]]) -> str:
-    """Merender status seluruh tool MCP dan RAG pada Tab Status Alat."""
+    """Merender status seluruh tool MCP dan RAG pada Tab Status Alat ala Pastis Node Status."""
     if not tool_statuses:
         tool_statuses = _default_tool_statuses()
 
-    cards: list[str] = []
+    ready_count = sum(1 for t in tool_statuses if t.get("status") != "Error")
+    pct = int((ready_count / max(len(tool_statuses), 1)) * 100)
+
+    header_block = f"""
+    <div class="nx-pill-card">
+      <div style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:500;">
+        <span style="color:#10a37f;">◉</span> Live Scan Alat
+      </div>
+      <span class="nx-dot-live"></span>
+    </div>
+    <div class="nx-progress-head">
+      <span>Kesiapan Ekosistem MCP &amp; RAG</span>
+      <span>{pct}%</span>
+    </div>
+    <div class="nx-progress-track">
+      <div class="nx-progress-fill" style="width:{pct}%;"></div>
+    </div>
+    """
+
+    cards: list[str] = [header_block]
     for item in tool_statuses:
         name = html.escape(item.get("name", "tool"))
         source = html.escape(item.get("source", "MCP"))
@@ -627,6 +847,18 @@ def render_tools_html(tool_statuses: list[dict[str, str]]) -> str:
             </div>
             """
         )
+
+    cards.append(
+        """
+        <div class="nx-insight-box">
+          <div style="font-size:13px;font-weight:500;margin-bottom:4px;">💡 NutriNexa Insight</div>
+          <div class="nx-card-meta">
+            Alat sensitif (<b>optimize_daily_menu</b> &amp; <b>calculate_operational_discount</b>)
+            memerlukan persetujuan manusia saat mode <b>Manual HITL</b> aktif.
+          </div>
+        </div>
+        """
+    )
     return "".join(cards)
 
 
@@ -662,10 +894,7 @@ def _update_tool_status(
 
 
 def _select_simulated_plan(prompt: str) -> dict[str, Any]:
-    """
-    Menyusun rencana respon terstruktur berbasis konteks prompt.
-    Memudahkan uji UX shell & panel persetujuan alat sebelum integrasi penuh tim.
-    """
+    """Menyusun rencana respon terstruktur berbasis konteks prompt."""
     lower = prompt.lower()
     if any(k in lower for k in ("menu", "optimasi", "kalori", "alergen", "kacang")):
         return {
@@ -744,10 +973,7 @@ def _select_simulated_plan(prompt: str) -> dict[str, Any]:
 
 
 def _try_live_agent_response(prompt: str, state: dict[str, Any]) -> dict[str, Any] | None:
-    """
-    Mencoba memanggil `NutriNexaReActAgent` bila GEMINI_API_KEY aktif dan `USE_LIVE_AGENT=1`.
-    Jika belum diaktifkan, mengembalikan `None` agar UI tetap berjalan aman via mode simulasi.
-    """
+    """Memanggil `NutriNexaReActAgent` bila `NUTRINEXA_LIVE_AGENT=1` dan API key tersedia."""
     if os.getenv("NUTRINEXA_LIVE_AGENT") != "1":
         return None
     if not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
@@ -1066,14 +1292,14 @@ def handle_theme_state_sync(next_theme: str, state: dict[str, Any] | None) -> tu
 
 
 def build_demo() -> gr.Blocks:
-    """Membangun dan mengembalikan instance `gr.Blocks` NutriNexa Dashboard."""
+    """Membangun dan mengembalikan instance `gr.Blocks` NutriNexa Dashboard bergaya Pastis."""
     initial = create_initial_state()
 
-    with gr.Blocks(title="NutriNexa Enterprise AI", fill_width=True) as demo:
+    with gr.Blocks(title="NutriNexa - AI Centred", fill_width=True) as demo:
         session_state = gr.State(value=initial)
         theme_state = gr.State(value=initial["theme"])
 
-        with gr.Sidebar(label="NutriNexa Kontrol", open=False, width=300, position="left"):
+        with gr.Sidebar(label="Pengaturan & Tema", open=False, width=300, position="left"):
             gr.Markdown("### Sesi & Tampilan")
             sidebar_new_btn = gr.Button("＋ Sesi Baru", variant="primary")
             theme_toggle_btn = gr.Button("🌙 Mode Gelap", variant="secondary")
@@ -1107,14 +1333,19 @@ def build_demo() -> gr.Blocks:
         header_html = gr.HTML(value=render_header_status("Siap"))
 
         with gr.Row(equal_height=True, elem_id="nx-main-row"):
+            with gr.Column(scale=0, min_width=54, elem_id="nx-rail-col"):
+                rail_new_btn = gr.Button("＋", elem_id="nx-rail-new-btn")
+                rail_retry_btn = gr.Button("↻", elem_classes=["nx-rail-btn"])
+                rail_stop_btn = gr.Button("⏹", elem_classes=["nx-rail-btn"])
+
             with gr.Column(scale=3, min_width=340, elem_id="nx-chat-col"):
                 chatbot = gr.Chatbot(
                     value=[],
                     label="Percakapan NutriNexa",
                     show_label=False,
                     height=None,
-                    layout="panel",
-                    placeholder=CLAUDE_PLACEHOLDER_HTML,
+                    layout="bubble",
+                    placeholder=PASTIS_PLACEHOLDER_HTML,
                     buttons=["copy", "copy_all"],
                     elem_id="nx-chatbot",
                 )
@@ -1127,17 +1358,17 @@ def build_demo() -> gr.Blocks:
 
                 with gr.Group(elem_id="nx-composer"):
                     msg_input = gr.Textbox(
-                        placeholder="Tanyakan soal stok bahan, substitusi nutrisi, optimasi menu, atau SOP gizi...",
+                        placeholder="Text here — tanyakan stok bahan, substitusi nutrisi, atau SOP gizi...",
                         show_label=False,
                         lines=1,
                         max_lines=4,
                         autofocus=True,
                     )
-                    with gr.Row(elem_classes=["nx-action-row"]):
-                        send_btn = gr.Button("Kirim", variant="primary", size="sm", scale=2)
-                        stop_btn = gr.Button("Stop", variant="stop", size="sm", interactive=False, scale=1)
-                        retry_btn = gr.Button("Ulangi", variant="secondary", size="sm", interactive=False, scale=1)
-                        new_session_btn = gr.Button("Sesi Baru", variant="secondary", size="sm", scale=1)
+                    with gr.Row(elem_classes=["nx-composer-bar"]):
+                        stop_btn = gr.Button("Stop", elem_classes=["nx-chip-action"], size="sm", interactive=False, scale=1)
+                        retry_btn = gr.Button("Ulangi", elem_classes=["nx-chip-action"], size="sm", interactive=False, scale=1)
+                        new_session_btn = gr.Button("Sesi Baru", elem_classes=["nx-chip-action"], size="sm", scale=1)
+                        send_btn = gr.Button("↑ Kirim", elem_id="nx-send-btn", size="sm", scale=1)
 
                 gr.Examples(
                     examples=QUICK_PROMPTS,
@@ -1150,12 +1381,12 @@ def build_demo() -> gr.Blocks:
                 gr.Column(scale=2, min_width=300, elem_id="nx-inspector-col"),
                 gr.Tabs(elem_id="nx-inspector-tabs"),
             ):
+                with gr.Tab("Status Alat"):
+                    tools_html = gr.HTML(value=render_tools_html(initial["tool_statuses"]))
                 with gr.Tab("Sumber"):
                     sources_html = gr.HTML(value=render_sources_html([]))
                 with gr.Tab("Jejak Penalaran"):
                     reasoning_html = gr.HTML(value=render_reasoning_html([]))
-                with gr.Tab("Status Alat"):
-                    tools_html = gr.HTML(value=render_tools_html(initial["tool_statuses"]))
 
         ui_outputs = [
             session_state,
@@ -1187,26 +1418,32 @@ def build_demo() -> gr.Blocks:
             inputs=[session_state],
             outputs=ui_outputs,
         )
+        rail_retry_event = rail_retry_btn.click(
+            fn=handle_retry,
+            inputs=[session_state],
+            outputs=ui_outputs,
+        )
 
         stop_btn.click(
             fn=handle_stop,
             inputs=[session_state],
             outputs=ui_outputs,
-            cancels=[send_event, submit_event, retry_event],
+            cancels=[send_event, submit_event, retry_event, rail_retry_event],
+        )
+        rail_stop_btn.click(
+            fn=handle_stop,
+            inputs=[session_state],
+            outputs=ui_outputs,
+            cancels=[send_event, submit_event, retry_event, rail_retry_event],
         )
 
-        new_session_btn.click(
-            fn=handle_new_session,
-            inputs=[session_state],
-            outputs=ui_outputs,
-            cancels=[send_event, submit_event, retry_event],
-        )
-        sidebar_new_btn.click(
-            fn=handle_new_session,
-            inputs=[session_state],
-            outputs=ui_outputs,
-            cancels=[send_event, submit_event, retry_event],
-        )
+        for reset_btn in (new_session_btn, sidebar_new_btn, rail_new_btn):
+            reset_btn.click(
+                fn=handle_new_session,
+                inputs=[session_state],
+                outputs=ui_outputs,
+                cancels=[send_event, submit_event, retry_event, rail_retry_event],
+            )
 
         approve_btn.click(
             fn=lambda st: handle_tool_approval(True, st),
@@ -1238,4 +1475,4 @@ def build_demo() -> gr.Blocks:
 
 if __name__ == "__main__":
     app = build_demo()
-    app.launch(theme=CLAUDE_THEME, css=CUSTOM_CSS)
+    app.launch(theme=PASTIS_THEME, css=CUSTOM_CSS)
