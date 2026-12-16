@@ -42,6 +42,7 @@ CSS = """
 
 summary.nx-trace-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -50,6 +51,11 @@ summary.nx-trace-head {
   list-style: none;
   user-select: none;
   background: var(--nx-surface);
+}
+
+.nx-trace-card .nx-code-inline {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 summary.nx-trace-head::-webkit-details-marker {

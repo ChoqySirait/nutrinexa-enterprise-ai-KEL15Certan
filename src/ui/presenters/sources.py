@@ -96,6 +96,24 @@ CSS = """
   transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
 }
 
+.nx-src-card .nx-card-head {
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+
+.nx-src-card .nx-card-title {
+  min-width: 0;
+  flex: 1 1 160px;
+  overflow-wrap: anywhere;
+}
+
+.nx-src-card .nx-card-meta,
+.nx-src-card .nx-code-inline,
+.nx-src-audit-box .nx-code-inline {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .nx-src-card:target {
   border-color: var(--nx-primary);
   background: var(--nx-primary-soft);
