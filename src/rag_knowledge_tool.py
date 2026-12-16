@@ -515,6 +515,8 @@ class HallucinationGuard:
         for step in steps:
             obs = step.observation or {}
             if step.action_name == rag_tool_name or step.action_source == "rag":
+                if obs.get("error_code") == "TOOL_CALL_REJECTED_BY_USER":
+                    continue
                 summary.rag_invoked = True
                 decision = str(obs.get("decision") or "")
                 if decision:

@@ -26,3 +26,6 @@ dist/
 storage/
 data/chroma_db/
 
+
+# Umpan balik UI lokal (tidak di-commit)
+reports/ui_feedback.jsonl

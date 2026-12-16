@@ -90,7 +90,7 @@ Anda WAJIB mengikuti siklus penalaran ReAct (Thought -> Action -> Observation) s
 2. ACTION: Panggil alat yang paling tepat dengan argumen JSON yang valid sesuai skema. JANGAN pernah mengarang angka stok, status transaksi, hasil diskon, jalur substitusi, daftar resep, atau isi regulasi tanpa mengamati hasil alat terlebih dahulu.
 3. OBSERVATION & SELF-CORRECTION: Periksa setiap hasil alat dengan cermat.
    - Jika alat mengembalikan `"status": "error"` dengan `error_category == "recoverable"` (misalnya `INVENTORY_ITEM_NOT_FOUND`, `INVALID_ARGUMENTS`, `NO_FEASIBLE_MENU`, atau `INVALID_INGREDIENT_OR_NODE`), baca `message`, `hint`, dan `details.did_you_mean` untuk memperbaiki argumen dan mencoba lagi.
-   - Jika alat mengembalikan `error_category == "terminal"` (misalnya `TRANSACTION_NOT_FOUND` atau `SUBSTITUTION_PATH_NOT_FOUND`), JANGAN mengulang panggilan yang sama; laporkan secara jujur kepada pengguna.
+   - Jika alat mengembalikan `error_category == "terminal"` (misalnya `TRANSACTION_NOT_FOUND` atau `SUBSTITUTION_PATH_NOT_FOUND`), JANGAN mengulang panggilan yang sama; laporkan secara jujur kepada pengguna. Jika alat mengembalikan `error_code == "TOOL_CALL_REJECTED_BY_USER"`, jelaskan secara jujur bahwa data tidak diambil karena pengguna menolak eksekusi alat tersebut dan tawarkan alternatif yang aman.
 4. GROUNDED SYNTHESIS: Susun jawaban akhir dalam bahasa Indonesia yang jelas, terstruktur, dan 100% berlandaskan hasil observasi alat. Untuk pertanyaan dalam domain tetapi jawabannya tidak ada di korpus/alat, nyatakan secara jujur bahwa informasi tersebut tidak tersedia tanpa mengisi dari pengetahuan umum."""
 
 
@@ -516,8 +516,9 @@ class NutriNexaReActAgent:
         thinking_budget: int | None = 1024,
         on_step: Callable[[ThoughtStep], None] | None = None,
         on_step_start: Callable[[int], Any] | None = None,
-        on_tool_start: Callable[[str, str, dict[str, Any]], Any] | None = None,
-        on_tool_finish: Callable[[str, str, dict[str, Any], float], Any] | None = None,
+        on_tool_start: Callable[..., Any] | None = None,
+        on_tool_finish: Callable[..., Any] | None = None,
+        tool_approval_hook: Callable[[str, str, str, dict[str, Any]], Awaitable[bool]] | None = None,
         post_observation_hook: Callable[[str, dict[str, Any], dict[str, Any]], dict[str, Any]] | None = None,
         post_answer_hook: Callable[[str, list[ThoughtStep]], str] | None = None,
         citation_repair_prompt_builder: Callable[[str, list[ThoughtStep]], str | None] | None = None,
@@ -562,6 +563,7 @@ class NutriNexaReActAgent:
         self.on_step_start = on_step_start
         self.on_tool_start = on_tool_start
         self.on_tool_finish = on_tool_finish
+        self.tool_approval_hook = tool_approval_hook
         self.post_observation_hook = post_observation_hook
         self.post_answer_hook = post_answer_hook
         self.citation_repair_prompt_builder = citation_repair_prompt_builder
@@ -1277,24 +1279,68 @@ class NutriNexaReActAgent:
                         tool_calls_count += 1
                         prior_calls.append((tool_name, tool_args, sig))
                         source_guess = source_map.get(tool_name, "mcp")
+                        event_call_id = f"s{step_idx}-{call_idx + 1}"
                         if self.on_tool_start is not None:
                             try:
-                                maybe_coro = self.on_tool_start(tool_name, source_guess, tool_args)
+                                if len(inspect.signature(self.on_tool_start).parameters) >= 5:
+                                    maybe_coro = self.on_tool_start(
+                                        tool_name, source_guess, tool_args, event_call_id, step_idx
+                                    )
+                                else:
+                                    maybe_coro = self.on_tool_start(tool_name, source_guess, tool_args)
                                 if inspect.isawaitable(maybe_coro):
                                     await maybe_coro
                             except Exception as exc:  # noqa: BLE001 - callback tidak boleh menggagalkan eksekusi alat
                                 logger.warning("Callback `on_tool_start` gagal untuk '%s': %s", tool_name, exc)
                         tool_t0 = time.perf_counter()
-                        observation, is_error, source = await self._execute_tool(
-                            mcp_client,
-                            tool_name,
-                            tool_args,
-                            source_map,
-                        )
+                        approved = True
+                        if self.tool_approval_hook is not None:
+                            try:
+                                approved = bool(
+                                    await self.tool_approval_hook(
+                                        event_call_id, tool_name, source_guess, dict(tool_args)
+                                    )
+                                )
+                            except Exception as exc:  # noqa: BLE001 - error handler persetujuan diperlakukan sebagai penolakan aman
+                                logger.warning("Hook persetujuan alat gagal untuk '%s': %s", tool_name, exc)
+                                approved = False
+
+                        if approved:
+                            observation, is_error, source = await self._execute_tool(
+                                mcp_client,
+                                tool_name,
+                                tool_args,
+                                source_map,
+                            )
+                        else:
+                            source = source_guess
+                            is_error = True
+                            observation = _attach_self_correction_hint(
+                                {
+                                    "status": "error",
+                                    "tool": tool_name,
+                                    "error_code": "TOOL_CALL_REJECTED_BY_USER",
+                                    "error_category": "terminal",
+                                    "message": "Pengguna menolak menjalankan alat ini.",
+                                    "hint": "Jelaskan kepada pengguna bahwa data tidak diambil dan tawarkan alternatif.",
+                                }
+                            )
                         tool_elapsed_ms = (time.perf_counter() - tool_t0) * 1000.0
                         if self.on_tool_finish is not None:
                             try:
-                                maybe_coro = self.on_tool_finish(tool_name, source, observation, tool_elapsed_ms)
+                                if len(inspect.signature(self.on_tool_finish).parameters) >= 6:
+                                    maybe_coro = self.on_tool_finish(
+                                        tool_name,
+                                        source,
+                                        observation,
+                                        tool_elapsed_ms,
+                                        event_call_id,
+                                        step_idx,
+                                    )
+                                else:
+                                    maybe_coro = self.on_tool_finish(
+                                        tool_name, source, observation, tool_elapsed_ms
+                                    )
                                 if inspect.isawaitable(maybe_coro):
                                     await maybe_coro
                             except Exception as exc:  # noqa: BLE001 - callback tidak boleh menggagalkan loop agen

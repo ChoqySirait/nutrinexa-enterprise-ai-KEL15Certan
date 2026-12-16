@@ -28,13 +28,16 @@ import json
 import logging
 import os
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from src.ui.contracts import ApprovalHandler
 
 from fastmcp import Client
 
@@ -369,10 +372,12 @@ class NutriNexaAgentService:
         *,
         active_model: str | None = None,
         guard: HallucinationGuard | None = None,
+        max_steps: int | None = None,
         on_step: Callable[[ThoughtStep], None] | None = None,
         on_step_start: Callable[[int], Any] | None = None,
-        on_tool_start: Callable[[str, str, dict[str, Any]], Any] | None = None,
-        on_tool_finish: Callable[[str, str, dict[str, Any], float], Any] | None = None,
+        on_tool_start: Callable[..., Any] | None = None,
+        on_tool_finish: Callable[..., Any] | None = None,
+        tool_approval_hook: Callable[[str, str, str, dict[str, Any]], Awaitable[bool]] | None = None,
     ) -> NutriNexaReActAgent:
         """Merakit instance `NutriNexaReActAgent` terhubung penuh ke MCP, RAG, dan HallucinationGuard."""
         active_guard = guard or self.guard
@@ -385,6 +390,7 @@ class NutriNexaAgentService:
         selected = active_model or (
             self._preflight_result.selected_model if self._preflight_result is not None else None
         ) or self.model_name
+        effective_max_steps = self.max_steps if max_steps is None else max_steps
 
         return NutriNexaReActAgent(
             mcp_target=self.mcp_target,
@@ -394,7 +400,7 @@ class NutriNexaAgentService:
             genai_client=self._genai_client,
             extra_tools=[rag_spec],
             extra_instructions=combined_instructions,
-            max_steps=self.max_steps,
+            max_steps=effective_max_steps,
             temperature=self.temperature,
             thinking_budget=self.thinking_budget,
             include_thoughts=self.include_thoughts,
@@ -402,6 +408,7 @@ class NutriNexaAgentService:
             on_step_start=on_step_start,
             on_tool_start=on_tool_start,
             on_tool_finish=on_tool_finish,
+            tool_approval_hook=tool_approval_hook,
             post_observation_hook=active_guard.post_observation_hook,
             post_answer_hook=active_guard.post_answer_hook,
             citation_repair_prompt_builder=active_guard.build_citation_repair_prompt,
@@ -429,13 +436,17 @@ class NutriNexaAgentService:
         *,
         session: ConversationSession | None = None,
         on_event: EventCallback | None = None,
+        stream: bool = False,
+        approval_handler: ApprovalHandler | None = None,
+        max_steps: int | None = None,
         use_preflight: bool = True,
     ) -> AgentRunResult:
         """
-        Menjalankan satu siklus kueri pengguna secara aman dengan dukungan sesi multi-turn
-        dan hook event `on_event`. Audit dan sumber terstruktur dikembalikan per run pada
-        `result.metadata["grounding_audit"]` dan `result.metadata["sources"]`.
+        Menjalankan satu siklus kueri pengguna secara aman dengan dukungan sesi multi-turn,
+        persetujuan alat opsional, dan hook event `on_event`. Audit dan sumber terstruktur
+        dikembalikan per run pada `result.metadata["grounding_audit"]` dan `result.metadata["sources"]`.
         """
+        _ = stream  # Streaming token bertahap ditambahkan pada tahap berikutnya.
         await self._emit_event(
             on_event,
             "run_started",
@@ -547,11 +558,23 @@ class NutriNexaAgentService:
             async def _on_step_start(step_idx: int) -> None:
                 await self._emit_event(on_event, "step_started", {"step_number": step_idx})
 
-            async def _on_tool_start(tool_name: str, source: str, args: dict[str, Any]) -> None:
+            async def _on_tool_start(
+                tool_name: str,
+                source: str,
+                args: dict[str, Any],
+                call_id: str,
+                step_number: int,
+            ) -> None:
                 await self._emit_event(
                     on_event,
                     "tool_call_started",
-                    {"tool_name": tool_name, "source": source, "args": dict(args)},
+                    {
+                        "call_id": call_id,
+                        "step_number": step_number,
+                        "tool_name": tool_name,
+                        "source": source,
+                        "args": dict(args),
+                    },
                 )
 
             async def _on_tool_finish(
@@ -559,11 +582,15 @@ class NutriNexaAgentService:
                 source: str,
                 obs: dict[str, Any],
                 latency_ms: float,
+                call_id: str,
+                step_number: int,
             ) -> None:
                 await self._emit_event(
                     on_event,
                     "tool_call_finished",
                     {
+                        "call_id": call_id,
+                        "step_number": step_number,
                         "tool_name": tool_name,
                         "source": source,
                         "status": obs.get("status"),
@@ -573,13 +600,36 @@ class NutriNexaAgentService:
                     },
                 )
 
+            tool_approval_hook = None
+            if approval_handler is not None:
+
+                async def _tool_approval_hook(
+                    call_id: str,
+                    tool_name: str,
+                    source: str,
+                    args: dict[str, Any],
+                ) -> bool:
+                    from src.ui.contracts import ToolApprovalRequest
+
+                    req = ToolApprovalRequest(
+                        call_id=call_id,
+                        tool_name=tool_name,
+                        source=source,
+                        args=dict(args),
+                    )
+                    return bool(await approval_handler(req))
+
+                tool_approval_hook = _tool_approval_hook
+
             agent = self.build_agent(
                 active_model=selected_model,
                 guard=active_guard,
+                max_steps=max_steps,
                 on_step=_on_step,
                 on_step_start=_on_step_start if on_event is not None else None,
                 on_tool_start=_on_tool_start if on_event is not None else None,
                 on_tool_finish=_on_tool_finish if on_event is not None else None,
+                tool_approval_hook=tool_approval_hook,
             )
             history = list(session.history) if session is not None else None
             result = await agent.arun(query, conversation_history=history)
@@ -617,6 +667,13 @@ class NutriNexaAgentService:
                 },
             )
             return result
+        except asyncio.CancelledError:
+            for task in list(pending_tasks):
+                if not task.done():
+                    task.cancel()
+            if pending_tasks:
+                await asyncio.gather(*list(pending_tasks), return_exceptions=True)
+            raise
         except Exception as exc:
             logger.exception("Kegagalan tidak terduga pada NutriNexaAgentService.arun")
             if pending_tasks:
