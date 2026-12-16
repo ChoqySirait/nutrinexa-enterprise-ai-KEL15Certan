@@ -1,0 +1,197 @@
+"""Unit tests untuk presenter sitasi grounding (`src/ui/presenters/sources.py`)."""
+
+from __future__ import annotations
+
+from src.ui.contracts import AuditView, RunViewState, SourceCard
+from src.ui.presenters.sources import (
+    CSS,
+    linkify_citations,
+    render_audit_badge,
+    render_sources_panel,
+)
+from src.ui.texts import AUDIT_LABELS, EMPTY_STATES
+
+
+def test_linkify_citations_html_and_plain_modes() -> None:
+    cited = [
+        SourceCard(
+            index=1,
+            source_id="SOP-INVENTORY-FEFO-2026",
+            chunk_id="SOP-INVENTORY-FEFO-2026_p001_c0000",
+            title="SOP Rotasi Inventaris FEFO",
+            similarity=0.891,
+            decision="accept",
+        )
+    ]
+    answer = (
+        "Gunakan prinsip FEFO [SOP-INVENTORY-FEFO-2026 | SOP-INVENTORY-FEFO-2026_p001_c0000 | Bag: 1]. "
+        "Tag tak dikenal [SOP-X | unknown_chunk] dibiarkan."
+    )
+
+    html_out = linkify_citations(answer, cited, as_html=True)
+    assert "href='#nx-src-1'" in html_out
+    assert "class='nx-cite'" in html_out
+    assert ">[1]</a>" in html_out
+    assert "89.1%" in html_out
+    assert "[SOP-X | unknown_chunk]" in html_out
+
+    plain_out = linkify_citations(answer, cited, as_html=False)
+    assert "<a " not in plain_out
+    assert "FEFO [1]." in plain_out
+    assert "[SOP-X | unknown_chunk]" in plain_out
+
+    assert linkify_citations("", cited) == ""
+
+
+def test_render_audit_badge_variants_and_repair_semantics() -> None:
+    assert render_audit_badge(None) == ""
+    assert render_audit_badge(RunViewState(query="halo")) == ""
+
+    verified_state = RunViewState(
+        query="q",
+        audit=AuditView(grounding_verified=True, verified_citations_count=2, citation_repair=True),
+    )
+    verified_html = render_audit_badge(verified_state)
+    assert "nx-audit-ok" in verified_html
+    assert "Terverifikasi" in verified_html
+    assert "2 sitasi" in verified_html
+    assert AUDIT_LABELS["repaired"] in verified_html
+
+    warn_state = RunViewState(
+        query="q",
+        audit=AuditView(
+            grounding_verified=False,
+            unverified_refs=["FAKE-ID"],
+            unsupported_numbers=["999"],
+        ),
+    )
+    warn_html = render_audit_badge(warn_state)
+    assert "nx-audit-warn" in warn_html
+    assert "Perlu dicek" in warn_html
+    assert "1 sitasi tak terverifikasi" in warn_html
+    assert "1 angka tak terdukung" in warn_html
+
+    ops_state = RunViewState(
+        query="q",
+        answer_replaced_reason="ood_refusal",
+        audit=AuditView(grounding_verified=None, tool_references=["expiry_warning_days"]),
+    )
+    ops_html = render_audit_badge(ops_state)
+    assert "nx-audit-neutral" in ops_html
+    assert "1 kebijakan MCP" in ops_html
+    assert "Penolakan aman di luar domain" in ops_html
+    assert AUDIT_LABELS["repaired"] not in ops_html
+
+
+def test_render_sources_panel_renders_zones_snippets_and_mcp_policies() -> None:
+    assert EMPTY_STATES["sources"] in render_sources_panel(None)
+    assert EMPTY_STATES["sources"] in render_sources_panel(RunViewState(query="q"))
+
+    state = RunViewState(
+        query="q",
+        cited=[
+            SourceCard(
+                index=1,
+                source_id="SOP-INVENTORY-FEFO-2026",
+                chunk_id="SOP-INVENTORY-FEFO-2026_p001_c0000",
+                title="SOP Rotasi Inventaris FEFO",
+                category="sop",
+                similarity=0.8912,
+                decision="accept",
+                text_snippet="Bahan dengan masa simpan terdekat keluar lebih dahulu.",
+            )
+        ],
+        retrieved_only=[
+            SourceCard(
+                index=1,
+                source_id="PEDOMAN-GIZI-2014",
+                chunk_id="PEDOMAN-GIZI-2014_p002_c0001",
+                title="Pedoman Gizi Seimbang",
+                category="pedoman",
+                similarity=0.848,
+                decision="abstain",
+                text_snippet="Suhu penyimpanan perlu dikendalikan.",
+            )
+        ],
+        tool_references=[
+            {
+                "policy_key": "expiry_warning_days",
+                "value": 3,
+                "unit": "hari",
+                "description": "Batas peringatan bahan mendekati kedaluwarsa.",
+                "source_ref": "SOP-INVENTORY-FEFO-2026 §1",
+            }
+        ],
+        audit=AuditView(
+            grounding_verified=True,
+            verified_citations_count=1,
+            tool_references=["expiry_warning_days"],
+        ),
+    )
+
+    panel = render_sources_panel(state)
+    assert "Sumber Disitasi" in panel
+    assert "id='nx-src-1'" in panel
+    assert "89.1%" in panel
+    assert ">Accept<" in panel
+    assert "Bahan dengan masa simpan terdekat keluar lebih dahulu." in panel
+
+    assert "Dokumen Terambil Lainnya" in panel
+    assert "84.8%" in panel
+    assert ">Abstain<" in panel
+
+    assert "Rujukan Kebijakan Alat (MCP)" in panel
+    assert "expiry_warning_days" in panel
+    assert "3 hari" in panel
+    assert "Batas peringatan bahan mendekati kedaluwarsa." in panel
+    assert "SOP-INVENTORY-FEFO-2026 §1" in panel
+    assert ".nx-src-card:target" in CSS
+
+
+def test_sources_presenter_escapes_xss_payloads() -> None:
+    xss_title = "<script>alert('xss')</script>"
+    xss_attr = "' onclick='alert(1)"
+    state = RunViewState(
+        query="q",
+        cited=[
+            SourceCard(
+                index=1,
+                source_id="SOP-1",
+                chunk_id="SOP-1_p001_c0000",
+                title=f"{xss_title}{xss_attr}",
+                category="<img src=x onerror=alert(1)>",
+                similarity=0.9,
+                decision="<svg onload=alert(1)>",
+                text_snippet="<script>document.cookie</script>",
+            )
+        ],
+        tool_references=[
+            {
+                "policy_key": "<script>k</script>",
+                "value": "<b>10</b>",
+                "unit": "<i>kg</i>",
+                "description": "<img src=x onerror=alert(2)>",
+                "source_ref": "<script>ref</script>",
+            }
+        ],
+        audit=AuditView(
+            grounding_verified=False,
+            unverified_refs=["<script>bad_ref</script>"],
+            unsupported_numbers=["<img onerror=alert(3)>"],
+        ),
+    )
+
+    link = linkify_citations("[SOP-1 | SOP-1_p001_c0000]", state.cited, as_html=True)
+    assert "<script>" not in link
+    assert "&#x27; onclick=&#x27;" in link
+
+    badge = render_audit_badge(state)
+    assert "<script>" not in badge
+
+    panel = render_sources_panel(state)
+    assert "<script>" not in panel
+    assert "<img " not in panel
+    assert "<svg " not in panel
+    assert "&lt;script&gt;alert(&#x27;xss&#x27;)&lt;/script&gt;" in panel
+    assert "&lt;img src=x onerror=alert(1)&gt;" in panel
+    assert "&lt;script&gt;bad_ref&lt;/script&gt;" in panel
