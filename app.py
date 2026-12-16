@@ -118,13 +118,15 @@ PASTIS_THEME = gr.themes.Base(
 
 CUSTOM_CSS = """
 :root,
-.dark {
+.dark,
+body.dark,
+.gradio-container {
   --nx-outer-bg: #e8e9ed;
   --nx-shell-bg: #f3f4f6;
   --nx-surface: #ffffff;
   --nx-surface-muted: #f6f6f7;
   --nx-pill: #f0f0f0;
-  --nx-border: #ececef;
+  --nx-border: #e6e7ec;
   --nx-text: #111111;
   --nx-text-muted: #555555;
   --nx-blue: #3b82e0;
@@ -133,10 +135,22 @@ CUSTOM_CSS = """
   --nx-amber-bg: #fef3c7;
   --nx-amber-border: #f59e0b;
   --nx-amber-text: #92400e;
-  --nx-ok-bg: #e8f8ef;
-  --nx-ok-text: #128048;
-  --nx-err-bg: #fde8e8;
-  --nx-err-text: #c53030;
+
+  /* Override variabel internal Gradio agar selalu Light Pastis secara default */
+  --body-background-fill: #e8e9ed !important;
+  --background-fill-primary: #ffffff !important;
+  --background-fill-secondary: #f6f6f7 !important;
+  --block-background-fill: #ffffff !important;
+  --block-border-color: #e6e7ec !important;
+  --block-label-text-color: #555555 !important;
+  --body-text-color: #111111 !important;
+  --body-text-color-subdued: #555555 !important;
+  --border-color-primary: #e6e7ec !important;
+  --input-background-fill: #ffffff !important;
+  --input-border-color: #e6e7ec !important;
+  --button-secondary-background-fill: #f2f2f4 !important;
+  --button-secondary-text-color: #111111 !important;
+  --color-accent-soft: #f0f0f0 !important;
 }
 
 .gradio-container.nx-dark {
@@ -150,14 +164,23 @@ CUSTOM_CSS = """
   --nx-text-muted: #a0a6b2;
   --nx-amber-bg: #3a2c12;
   --nx-amber-text: #fcd34d;
-  --nx-ok-bg: #12352a;
-  --nx-ok-text: #6ee7b7;
-  --nx-err-bg: #3b1818;
-  --nx-err-text: #fca5a5;
+
+  --body-background-fill: #111318 !important;
+  --background-fill-primary: #20232b !important;
+  --background-fill-secondary: #272b34 !important;
+  --block-background-fill: #20232b !important;
+  --block-border-color: #323642 !important;
+  --block-label-text-color: #a0a6b2 !important;
+  --body-text-color: #f1f3f5 !important;
+  --body-text-color-subdued: #a0a6b2 !important;
+  --border-color-primary: #323642 !important;
+  --input-background-fill: #20232b !important;
+  --input-border-color: #323642 !important;
+  --button-secondary-background-fill: #2d313c !important;
+  --button-secondary-text-color: #f1f3f5 !important;
 }
 
-body,
-.dark body {
+body {
   background: var(--nx-outer-bg) !important;
   color: var(--nx-text) !important;
 }
@@ -166,7 +189,7 @@ body,
   background: var(--nx-shell-bg) !important;
   color: var(--nx-text) !important;
   max-width: 1420px !important;
-  margin: 12px auto !important;
+  margin: 10px auto !important;
   padding: 14px !important;
   border-radius: 16px !important;
   box-shadow: 0 18px 50px rgba(40, 50, 70, 0.14), 0 2px 8px rgba(40, 50, 70, 0.06) !important;
@@ -229,9 +252,7 @@ body,
 
 /* Main Workspace Row */
 #nx-main-row {
-  height: calc(100vh - 112px);
-  min-height: 520px;
-  align-items: stretch !important;
+  align-items: flex-start !important;
   gap: 14px !important;
 }
 
@@ -240,20 +261,21 @@ body,
   flex: 0 0 54px !important;
   max-width: 54px !important;
   min-width: 54px !important;
-  background: var(--nx-surface);
-  border-radius: 12px;
+  background: var(--nx-surface) !important;
+  border-radius: 12px !important;
   padding: 12px 6px !important;
-  display: flex !important;
-  flex-direction: column !important;
-  align-items: center !important;
-  gap: 10px !important;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.03);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.03) !important;
+}
+
+#nx-rail-col > * {
+  flex: 0 0 auto !important;
+  width: auto !important;
 }
 
 #nx-rail-new-btn {
-  width: 34px !important;
-  min-width: 34px !important;
-  height: 34px !important;
+  width: 36px !important;
+  min-width: 36px !important;
+  height: 36px !important;
   padding: 0 !important;
   border-radius: 8px !important;
   background: #111111 !important;
@@ -264,9 +286,9 @@ body,
 }
 
 .nx-rail-btn {
-  width: 34px !important;
-  min-width: 34px !important;
-  height: 34px !important;
+  width: 36px !important;
+  min-width: 36px !important;
+  height: 36px !important;
   padding: 0 !important;
   border-radius: 8px !important;
   background: transparent !important;
@@ -281,41 +303,33 @@ body,
   color: var(--nx-text) !important;
 }
 
-/* Center Chat Stage */
+/* Center Chat Stage (tetap vertikal murni tanpa bentrok flex) */
 #nx-chat-col {
-  min-width: 0;
-  height: 100%;
-  display: flex !important;
-  flex-direction: column !important;
-  align-items: center !important;
-  gap: 10px !important;
-  padding: 0 6px !important;
+  min-width: 0 !important;
+  display: block !important;
+}
+
+#nx-chat-col > * {
+  width: 100% !important;
+  max-width: 820px !important;
+  margin-left: auto !important;
+  margin-right: auto !important;
+  margin-bottom: 10px !important;
 }
 
 #nx-chatbot {
-  width: 100% !important;
-  max-width: 800px !important;
-  flex: 1 1 auto !important;
-  min-height: 220px !important;
-  height: 100% !important;
   background: transparent !important;
   border: 0 !important;
   box-shadow: none !important;
 }
 
 #nx-chatbot .wrapper,
-#nx-chatbot .message-wrap {
+#nx-chatbot .message-wrap,
+#nx-chatbot .bubble-wrap {
   background: transparent !important;
 }
 
-#nx-chatbot .message.user {
-  background: var(--nx-surface) !important;
-  color: var(--nx-text) !important;
-  border-radius: 14px !important;
-  border: 1px solid var(--nx-border) !important;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03) !important;
-}
-
+#nx-chatbot .message.user,
 #nx-chatbot .message.bot {
   background: var(--nx-surface) !important;
   color: var(--nx-text) !important;
@@ -327,16 +341,16 @@ body,
 /* Hero Welcome inside empty Chatbot */
 .nx-hero {
   text-align: center;
-  padding: 28px 16px 12px;
+  padding: 20px 16px 8px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .nx-hero-badge {
-  width: 62px;
-  height: 62px;
+  width: 58px;
+  height: 58px;
   border-radius: 50%;
   background: var(--nx-surface);
   display: inline-flex;
@@ -346,13 +360,13 @@ body,
 }
 
 .nx-hero-hi {
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 400;
-  color: var(--nx-text);
+  color: var(--nx-text) !important;
 }
 
 .nx-hero-title {
-  font-size: 30px;
+  font-size: 28px;
   font-weight: 500;
   line-height: 1.2;
   margin: 0;
@@ -370,17 +384,14 @@ body,
 }
 
 .nx-hero-sub {
-  font-size: 13.5px;
-  color: var(--nx-text-muted);
+  font-size: 13px;
+  color: var(--nx-text-muted) !important;
   max-width: 480px;
   margin: 0;
 }
 
 /* Approval Panel */
 #nx-approval-panel {
-  width: 100% !important;
-  max-width: 800px !important;
-  flex: 0 0 auto;
   background: var(--nx-amber-bg) !important;
   border: 1px solid var(--nx-amber-border) !important;
   border-radius: 14px !important;
@@ -412,9 +423,6 @@ body,
 
 /* Floating White Pastis Composer */
 #nx-composer {
-  width: 100% !important;
-  max-width: 800px !important;
-  flex: 0 0 auto;
   background: var(--nx-surface) !important;
   border-radius: 18px !important;
   border: 1px solid var(--nx-border) !important;
@@ -438,8 +446,8 @@ body,
 }
 
 .nx-composer-bar {
-  display: flex;
-  align-items: center;
+  display: flex !important;
+  align-items: center !important;
   gap: 8px !important;
   margin-top: 6px !important;
 }
@@ -468,25 +476,15 @@ body,
   font-weight: 500 !important;
 }
 
-#nx-examples {
-  width: 100% !important;
-  max-width: 800px !important;
-  flex: 0 0 auto;
-}
-
 /* Right Inspector Panel (Pastis Node Status card style) */
 #nx-inspector-col {
   flex: 0 0 340px !important;
   max-width: 340px !important;
   min-width: 300px !important;
-  height: 100%;
-  display: flex !important;
-  flex-direction: column !important;
 }
 
 #nx-inspector-tabs {
-  flex: 1 1 auto;
-  height: 100%;
+  max-height: calc(100vh - 120px);
   overflow-y: auto;
   background: var(--nx-surface) !important;
   border-radius: 12px !important;
@@ -523,6 +521,7 @@ body,
   align-items: center;
   justify-content: space-between;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+  color: var(--nx-text);
 }
 
 .nx-progress-head {
@@ -597,6 +596,7 @@ body,
 .nx-code-inline {
   font-family: monospace;
   font-size: 11.5px;
+  color: var(--nx-text);
   background: var(--nx-surface-muted);
   padding: 2px 6px;
   border-radius: 5px;
@@ -609,13 +609,10 @@ body,
   border-radius: 10px;
   padding: 12px;
   margin-top: 10px;
+  color: var(--nx-text);
 }
 
 @media (max-width: 1024px) {
-  #nx-main-row {
-    height: auto;
-    min-height: 0;
-  }
   #nx-rail-col {
     flex: 0 0 100% !important;
     max-width: 100% !important;
@@ -623,14 +620,13 @@ body,
     justify-content: space-around !important;
     padding: 8px !important;
   }
-  #nx-chat-col, #nx-inspector-col {
+  #nx-inspector-col {
     flex: 0 0 100% !important;
     max-width: 100% !important;
     min-width: 0 !important;
-    height: auto;
   }
-  #nx-chatbot {
-    height: 380px !important;
+  #nx-inspector-tabs {
+    max-height: none;
   }
 }
 """
@@ -1332,7 +1328,7 @@ def build_demo() -> gr.Blocks:
 
         header_html = gr.HTML(value=render_header_status("Siap"))
 
-        with gr.Row(equal_height=True, elem_id="nx-main-row"):
+        with gr.Row(equal_height=False, elem_id="nx-main-row"):
             with gr.Column(scale=0, min_width=54, elem_id="nx-rail-col"):
                 rail_new_btn = gr.Button("＋", elem_id="nx-rail-new-btn")
                 rail_retry_btn = gr.Button("↻", elem_classes=["nx-rail-btn"])
@@ -1343,7 +1339,7 @@ def build_demo() -> gr.Blocks:
                     value=[],
                     label="Percakapan NutriNexa",
                     show_label=False,
-                    height=None,
+                    height=370,
                     layout="bubble",
                     placeholder=PASTIS_PLACEHOLDER_HTML,
                     buttons=["copy", "copy_all"],
@@ -1468,6 +1464,13 @@ def build_demo() -> gr.Blocks:
             inputs=[theme_state, session_state],
             outputs=[theme_state, session_state, theme_toggle_btn],
             js=THEME_TOGGLE_JS,
+        )
+
+        demo.load(
+            fn=None,
+            inputs=None,
+            outputs=None,
+            js="() => { document.body.classList.remove('dark'); document.documentElement.classList.remove('dark'); }",
         )
 
     return demo
