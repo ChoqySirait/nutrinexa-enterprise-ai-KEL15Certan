@@ -149,8 +149,9 @@ CUSTOM_CSS = """
 .gradio-container {
   background: var(--nx-bg) !important;
   color: var(--nx-text) !important;
-  max-width: 1520px !important;
+  max-width: 1480px !important;
   margin: 0 auto !important;
+  padding: 10px 14px !important;
 }
 
 #nx-header {
@@ -158,11 +159,11 @@ CUSTOM_CSS = """
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 14px;
+  padding: 8px 14px;
   background: var(--nx-surface);
   border: 1px solid var(--nx-border);
-  border-radius: 14px;
-  margin-bottom: 10px;
+  border-radius: 12px;
+  margin-bottom: 8px;
 }
 
 .nx-brand {
@@ -172,28 +173,28 @@ CUSTOM_CSS = """
 }
 
 .nx-logo {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
   background: var(--nx-accent);
   color: #FFFFFF;
   font-weight: 700;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 15px;
+  font-size: 14px;
   flex-shrink: 0;
 }
 
 .nx-title {
   font-weight: 650;
-  font-size: 15px;
+  font-size: 14.5px;
   color: var(--nx-text);
   line-height: 1.2;
 }
 
 .nx-subtitle {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--nx-text-muted);
 }
 
@@ -210,20 +211,41 @@ CUSTOM_CSS = """
   border: 1px solid var(--nx-border);
 }
 
-#nx-chat-col, #nx-inspector-col {
+#nx-main-row {
+  height: calc(100vh - 94px);
+  min-height: 500px;
+  align-items: stretch !important;
+  gap: 12px !important;
+}
+
+#nx-chat-col {
   min-width: 0;
+  height: 100%;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 8px !important;
+}
+
+#nx-inspector-col {
+  min-width: 0;
+  height: 100%;
+  display: flex !important;
+  flex-direction: column !important;
 }
 
 #nx-chatbot {
+  flex: 1 1 auto !important;
+  min-height: 220px !important;
+  height: 100% !important;
   border-radius: 14px !important;
   border: 1px solid var(--nx-border) !important;
   background: var(--nx-surface) !important;
 }
 
 .nx-welcome {
-  max-width: 520px;
-  margin: 40px auto;
-  padding: 24px;
+  max-width: 500px;
+  margin: 24px auto;
+  padding: 16px 20px;
   text-align: center;
   color: var(--nx-text);
 }
@@ -232,52 +254,63 @@ CUSTOM_CSS = """
   display: inline-block;
   padding: 4px 12px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   background: var(--nx-surface-muted);
   color: var(--nx-accent);
   border: 1px solid var(--nx-border);
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 
 .nx-welcome h2 {
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 650;
   margin: 0 0 8px 0;
 }
 
 .nx-welcome p {
-  font-size: 13.5px;
-  line-height: 1.55;
+  font-size: 13px;
+  line-height: 1.5;
   color: var(--nx-text-muted);
   margin: 0;
 }
 
 #nx-composer {
+  flex: 0 0 auto;
   background: var(--nx-surface);
   border: 1px solid var(--nx-border);
-  border-radius: 16px;
-  padding: 10px 12px;
-  margin-top: 8px;
+  border-radius: 14px;
+  padding: 8px 10px;
+  margin-top: 0;
+}
+
+#nx-examples {
+  flex: 0 0 auto;
+  margin-top: 0 !important;
+}
+
+#nx-examples .gallery {
+  gap: 6px !important;
 }
 
 #nx-approval-panel {
+  flex: 0 0 auto;
   background: var(--nx-amber-bg);
   border: 1px solid var(--nx-amber-border);
-  border-radius: 14px;
-  padding: 12px 14px;
-  margin-top: 8px;
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin-top: 0;
 }
 
 .nx-approval-title {
   font-weight: 650;
-  font-size: 13.5px;
+  font-size: 13px;
   color: var(--nx-amber-text);
   margin-bottom: 4px;
 }
 
 .nx-approval-body {
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--nx-text);
 }
 
@@ -288,15 +321,18 @@ CUSTOM_CSS = """
   padding: 8px;
   margin-top: 6px;
   overflow-x: auto;
-  font-size: 12px;
+  font-size: 11.5px;
+  max-height: 120px;
 }
 
 #nx-inspector-tabs {
+  flex: 1 1 auto;
+  height: 100%;
+  overflow-y: auto;
   background: var(--nx-surface);
   border: 1px solid var(--nx-border);
   border-radius: 14px;
   padding: 8px 10px;
-  min-height: 540px;
 }
 
 .nx-panel-empty {
@@ -379,11 +415,19 @@ CUSTOM_CSS = """
     flex-direction: column;
     align-items: flex-start;
   }
+  #nx-main-row {
+    height: auto;
+    min-height: 0;
+  }
+  #nx-chat-col, #nx-inspector-col {
+    height: auto;
+  }
   #nx-chatbot {
     height: 360px !important;
   }
   #nx-inspector-tabs {
     min-height: 280px;
+    height: auto;
   }
   .nx-action-row {
     gap: 6px !important;
@@ -1062,13 +1106,13 @@ def build_demo() -> gr.Blocks:
 
         header_html = gr.HTML(value=render_header_status("Siap"))
 
-        with gr.Row(equal_height=False):
+        with gr.Row(equal_height=True, elem_id="nx-main-row"):
             with gr.Column(scale=3, min_width=340, elem_id="nx-chat-col"):
                 chatbot = gr.Chatbot(
                     value=[],
                     label="Percakapan NutriNexa",
                     show_label=False,
-                    height=460,
+                    height=None,
                     layout="panel",
                     placeholder=CLAUDE_PLACEHOLDER_HTML,
                     buttons=["copy", "copy_all"],
@@ -1085,20 +1129,21 @@ def build_demo() -> gr.Blocks:
                     msg_input = gr.Textbox(
                         placeholder="Tanyakan soal stok bahan, substitusi nutrisi, optimasi menu, atau SOP gizi...",
                         show_label=False,
-                        lines=2,
-                        max_lines=5,
+                        lines=1,
+                        max_lines=4,
                         autofocus=True,
                     )
                     with gr.Row(elem_classes=["nx-action-row"]):
-                        send_btn = gr.Button("Kirim", variant="primary", scale=2)
-                        stop_btn = gr.Button("Stop", variant="stop", interactive=False, scale=1)
-                        retry_btn = gr.Button("Ulangi", variant="secondary", interactive=False, scale=1)
-                        new_session_btn = gr.Button("Sesi Baru", variant="secondary", scale=1)
+                        send_btn = gr.Button("Kirim", variant="primary", size="sm", scale=2)
+                        stop_btn = gr.Button("Stop", variant="stop", size="sm", interactive=False, scale=1)
+                        retry_btn = gr.Button("Ulangi", variant="secondary", size="sm", interactive=False, scale=1)
+                        new_session_btn = gr.Button("Sesi Baru", variant="secondary", size="sm", scale=1)
 
                 gr.Examples(
                     examples=QUICK_PROMPTS,
                     inputs=[msg_input],
-                    label="Contoh Pertanyaan Cepat",
+                    label="Contoh Cepat",
+                    elem_id="nx-examples",
                 )
 
             with (
