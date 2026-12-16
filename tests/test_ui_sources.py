@@ -136,6 +136,17 @@ def test_render_sources_panel_renders_zones_snippets_and_mcp_policies() -> None:
     assert ">Accept<" in panel
     assert "Bahan dengan masa simpan terdekat keluar lebih dahulu." in panel
 
+    # Pastikan urutan kartu disitasi selalu mengikuti card.index
+    unordered = RunViewState(
+        query="q",
+        cited=[
+            SourceCard(index=2, source_id="S2", chunk_id="S2_c1", title="Sumber Kedua", decision="accept"),
+            SourceCard(index=1, source_id="S1", chunk_id="S1_c1", title="Sumber Pertama", decision="accept"),
+        ],
+    )
+    unordered_html = render_sources_panel(unordered)
+    assert unordered_html.index("id='nx-src-1'") < unordered_html.index("id='nx-src-2'")
+
     assert "Dokumen Terambil Lainnya" in panel
     assert "84.8%" in panel
     assert ">Abstain<" in panel

@@ -184,3 +184,43 @@ def test_trace_presenter_escapes_xss_payloads() -> None:
     summary = render_run_summary(state)
     assert "<script>" not in summary
     assert "&lt;script&gt;m&lt;/script&gt;" in summary
+
+
+def test_trace_panel_handles_failed_cancelled_rejected_and_postprocess() -> None:
+    failed_empty = RunViewState(query="q", status="failed", error_message="<script>err</script>")
+    failed_html = render_trace_panel(failed_empty)
+    assert "GAGAL" in failed_html
+    assert "<script>" not in failed_html
+    assert "&lt;script&gt;err&lt;/script&gt;" in failed_html
+
+    cancelled_empty = RunViewState(query="q", status="cancelled")
+    assert "DIBATALKAN" in render_trace_panel(cancelled_empty)
+
+    rejected_state = RunViewState(
+        query="q",
+        answer_replaced_reason="citation_repair",
+        steps=[
+            StepView(
+                step_number=1,
+                thought="Jalankan alat.",
+                action_name="check_inventory_stock",
+                action_source="mcp",
+                observation_summary="Ditolak oleh pengguna.",
+                is_error=True,
+                error_category="terminal",
+                finished=True,
+            )
+        ],
+        tool_calls=[
+            ToolCallView(
+                call_id="c1",
+                tool_name="check_inventory_stock",
+                source="mcp",
+                step_number=1,
+                status="rejected",
+            )
+        ],
+    )
+    rejected_html = render_trace_panel(rejected_state)
+    assert "DITOLAK PENGGUNA" in rejected_html
+    assert "citation repair" in rejected_html

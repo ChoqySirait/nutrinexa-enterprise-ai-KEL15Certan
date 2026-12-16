@@ -301,7 +301,8 @@ def render_sources_panel(state: RunViewState | None) -> str:
 
     if state.cited:
         parts.append("<div class='nx-src-section'>Sumber Disitasi</div>")
-        parts.extend(_render_source_card(card, anchor=True) for card in state.cited)
+        ordered_cited = sorted(state.cited, key=lambda card: card.index)
+        parts.extend(_render_source_card(card, anchor=True) for card in ordered_cited)
 
     if state.retrieved_only:
         parts.append("<div class='nx-src-section'>Dokumen Terambil Lainnya</div>")

@@ -178,10 +178,35 @@ summary.nx-trace-head:hover {
   gap: 8px;
   align-items: center;
 }
+
+.nx-trace-postprocess {
+  margin-top: 2px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--nx-border);
+  background: var(--nx-surface-muted);
+  color: var(--nx-muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
 """
 
+_POSTPROCESS_NOTES: dict[str, str] = {
+    "citation_repair": "Jawaban diperbaiki satu kali melalui tahap citation repair agar sitasi sesuai manifest korpus.",
+    "verification_warning": "Peringatan verifikasi ditambahkan karena masih ada klaim atau angka yang belum terkonfirmasi.",
+    "ood_refusal": "Penolakan aman diterapkan karena kueri berada di luar cakupan korpus dan alat operasional.",
+    "max_steps_synthesis": "Batas langkah atau loop tercapai; jawaban disintesis dari observasi yang tersedia.",
+}
 
-def _step_badge(step: StepView) -> tuple[str, str]:
+
+def _step_badge(
+    step: StepView,
+    *,
+    run_status: str,
+    matched_call: ToolCallView | None,
+) -> tuple[str, str]:
+    if matched_call is not None and matched_call.status == "rejected":
+        return "nx-badge nx-badge-err", "DITOLAK PENGGUNA"
     if step.is_self_correction:
         return "nx-badge nx-badge-wait", "SELF-CORRECTION"
     if step.is_error:
@@ -189,6 +214,10 @@ def _step_badge(step: StepView) -> tuple[str, str]:
         return "nx-badge nx-badge-err", txt
     if step.finished:
         return "nx-badge nx-badge-ok", "OK"
+    if run_status == "cancelled":
+        return "nx-badge nx-badge-wait", "DIBATALKAN"
+    if run_status == "failed":
+        return "nx-badge nx-badge-err", "GAGAL"
     return "nx-badge nx-badge-wait", "PROSES"
 
 
@@ -263,7 +292,30 @@ def _render_observation_stage(step: StepView) -> str:
 
 def render_trace_panel(state: RunViewState | None) -> str:
     """HTML accordion `<details>` jejak penalaran Thought → Action → Observation per langkah."""
-    if state is None or not state.steps:
+    if state is None:
+        return f"<div class='nx-panel-empty'>{html.escape(EMPTY_STATES['trace'])}</div>"
+
+    if not state.steps:
+        if state.status == "failed" and state.error_message:
+            return (
+                "<div class='nx-card nx-trace-card'>"
+                "<div class='nx-card-head'>"
+                "<span class='nx-card-title'>Eksekusi Terhenti</span>"
+                "<span class='nx-badge nx-badge-err'>GAGAL</span>"
+                "</div>"
+                f"<div class='nx-trace-obs'>{html.escape(state.error_message)}</div>"
+                "</div>"
+            )
+        if state.status == "cancelled":
+            return (
+                "<div class='nx-card nx-trace-card'>"
+                "<div class='nx-card-head'>"
+                "<span class='nx-card-title'>Eksekusi Dihentikan</span>"
+                "<span class='nx-badge nx-badge-wait'>DIBATALKAN</span>"
+                "</div>"
+                "<div class='nx-trace-obs'>Run dibatalkan oleh pengguna sebelum langkah penalaran selesai.</div>"
+                "</div>"
+            )
         return f"<div class='nx-panel-empty'>{html.escape(EMPTY_STATES['trace'])}</div>"
 
     blocks: list[str] = []
@@ -271,8 +323,8 @@ def render_trace_panel(state: RunViewState | None) -> str:
     total_steps = len(state.steps)
 
     for idx, step in enumerate(state.steps):
-        badge_cls, badge_txt = _step_badge(step)
         matched_call = _match_tool_call(step, state.tool_calls, used_call_ids)
+        badge_cls, badge_txt = _step_badge(step, run_status=state.status, matched_call=matched_call)
         is_open = (not step.finished) or step.is_error or step.is_self_correction or (idx == total_steps - 1)
         open_attr = " open" if is_open else ""
 
@@ -331,6 +383,17 @@ def render_trace_panel(state: RunViewState | None) -> str:
             f"{meta_html}"
             "</div>"
             "</details>"
+        )
+
+    if state.answer_replaced_reason:
+        note = _POSTPROCESS_NOTES.get(
+            state.answer_replaced_reason,
+            f"Jawaban diperbarui oleh penjaga akhir ({state.answer_replaced_reason}).",
+        )
+        blocks.append(
+            "<div class='nx-trace-postprocess'>"
+            f"<b>Pasca-proses:</b> {html.escape(note)}"
+            "</div>"
         )
 
     return "".join(blocks)
