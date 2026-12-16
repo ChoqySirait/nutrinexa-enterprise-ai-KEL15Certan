@@ -82,11 +82,13 @@ def render_health_chips(health: HealthView | None) -> str:
         dot_cls = "nx-dot-err"
 
     ops_label = "SQLite OK" if health.ops_db_ready else "SQLite belum siap"
+    api_label = "API Key OK" if health.api_key_present else "API Key belum ada"
     summary = (
         f"Model: {health.model_selected or '-'} · "
         f"ChromaDB: {health.chroma_chunk_count} chunk · "
         f"{ops_label} · "
-        f"MCP: {health.mcp_tool_count} alat"
+        f"MCP: {health.mcp_tool_count} alat · "
+        f"{api_label}"
     )
     return (
         "<span class='nx-status-chip'>"
