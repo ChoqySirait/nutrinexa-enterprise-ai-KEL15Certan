@@ -126,47 +126,45 @@ def _send_query_and_measure(
     *,
     capture_streaming_path: Path | None = None,
 ) -> dict[str, Any]:
+    from playwright.sync_api import Error as PlaywrightError
+
     input_box = page.locator(f"#{ELEM_IDS['input']} textarea, #{ELEM_IDS['input']} input").first
     input_box.fill(query)
     t0 = time.perf_counter()
     page.locator(f"#{ELEM_IDS['send']}").first.click()
 
-    if capture_streaming_path is not None:
-        from playwright.sync_api import Error as PlaywrightError
+    # Tunggu proses benar-benar mulai (tombol Hentikan muncul) agar tidak selesai prematur
+    try:
+        page.wait_for_function(
+            """([chatId, stopId]) => {
+                const chat = document.querySelector(`#${chatId}`);
+                const stopEl = document.querySelector(`#${stopId}`);
+                const txt = chat ? chat.innerText : '';
+                const hasCaret = txt.includes('▍');
+                const hasPending = txt.includes('Sedang memeriksa');
+                const stopVis = stopEl && stopEl.offsetParent !== null;
+                return Boolean(stopVis || hasCaret || hasPending);
+            }""",
+            arg=[ELEM_IDS["chatbot"], ELEM_IDS["stop"]],
+            timeout=min(timeout_ms, 15000),
+        )
+    except (PlaywrightError, TimeoutError):
+        pass
 
-        # Tunggu draf streaming dengan kursor muncul lalu tangkap screenshot mid-stream
-        try:
-            page.wait_for_function(
-                """([chatId, stopId]) => {
-                    const chat = document.querySelector(`#${chatId}`);
-                    const stopEl = document.querySelector(`#${stopId}`);
-                    const txt = chat ? chat.innerText : '';
-                    const hasCaret = txt.includes('▍');
-                    const hasPending = txt.includes('Sedang memeriksa');
-                    const stopVis = stopEl && stopEl.offsetParent !== null;
-                    return Boolean(hasCaret || (hasPending && stopVis));
-                }""",
-                arg=[ELEM_IDS["chatbot"], ELEM_IDS["stop"]],
-                timeout=min(timeout_ms, 15000),
-            )
-            page.screenshot(path=str(capture_streaming_path), full_page=True)
-        except (PlaywrightError, TimeoutError):
-            page.screenshot(path=str(capture_streaming_path), full_page=True)
+    if capture_streaming_path is not None:
+        page.wait_for_timeout(400)
+        page.screenshot(path=str(capture_streaming_path), full_page=True)
 
     _wait_until_send_ready(page, timeout_ms)
     total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-    page.wait_for_timeout(300)
+    page.wait_for_timeout(350)
 
-    # Pastikan panel Jejak penalaran terbaca (tab tersembunyi di Gradio dirender saat dibuka)
-    from playwright.sync_api import Error as PlaywrightError
-
+    # Buka tab Jejak penalaran terlebih dahulu agar ringkasan metrik (TTFT, langkah, alat) terbaca
     summary_text = ""
     try:
-        summary_text = page.locator(f"#{ELEM_IDS['run_summary']}").text_content(timeout=1500) or ""
-        if not _STEPS_RE.search(summary_text):
-            page.locator(f"#{ELEM_IDS['tab_trace']}-button").first.click()
-            page.wait_for_timeout(150)
-            summary_text = page.locator(f"#{ELEM_IDS['run_summary']}").text_content(timeout=2000) or ""
+        page.locator(f"#{ELEM_IDS['tab_trace']}-button").first.click()
+        page.wait_for_timeout(250)
+        summary_text = page.locator(f"#{ELEM_IDS['run_summary']}").text_content(timeout=3000) or ""
     except (PlaywrightError, TimeoutError):
         summary_text = ""
     parsed = _parse_run_summary_metrics(summary_text)
