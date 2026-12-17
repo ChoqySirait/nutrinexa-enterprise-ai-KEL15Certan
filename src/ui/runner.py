@@ -23,6 +23,15 @@ __all__ = ["RunController"]
 logger = logging.getLogger(__name__)
 
 
+def _refresh_session_tool_counts(session: c.UiSessionState, state: c.RunViewState) -> None:
+    counts: dict[str, int] = {}
+    for run in session.runs:
+        for call in run.tool_calls:
+            if call.tool_name:
+                counts[call.tool_name] = counts.get(call.tool_name, 0) + 1
+    state.session_tool_counts = counts
+
+
 class RunController:
     """Mengelola satu run agen per pemanggilan `stream()` dan persetujuan alat lintas sesi."""
 
@@ -94,6 +103,7 @@ class RunController:
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=self.update_interval_s)
                     apply_event(state, event)
+                    _refresh_session_tool_counts(session, state)
                     dirty = True
                 except TimeoutError:
                     pass
@@ -114,6 +124,7 @@ class RunController:
                 state.error_message = str(exc) or exc.__class__.__name__
             else:
                 finalize_run(state, result)
+            _refresh_session_tool_counts(session, state)
             yield state
         except (asyncio.CancelledError, GeneratorExit):
             state.status = "cancelled"

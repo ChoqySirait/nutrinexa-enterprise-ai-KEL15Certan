@@ -10,6 +10,7 @@ terklasifikasi, penjaga panggilan mubazir, dukungan citation repair, serta JSONL
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import json
 import logging
@@ -22,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal
 
 from fastmcp import Client
@@ -32,6 +34,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL_NAME = "gemini-2.5-flash"
 DEFAULT_FALLBACK_MODELS: tuple[str, ...] = ()
+DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS = 30.0
 
 _ID_STOPWORDS = frozenset(
     {
@@ -91,7 +94,16 @@ Anda WAJIB mengikuti siklus penalaran ReAct (Thought -> Action -> Observation) s
 3. OBSERVATION & SELF-CORRECTION: Periksa setiap hasil alat dengan cermat.
    - Jika alat mengembalikan `"status": "error"` dengan `error_category == "recoverable"` (misalnya `INVENTORY_ITEM_NOT_FOUND`, `INVALID_ARGUMENTS`, `NO_FEASIBLE_MENU`, atau `INVALID_INGREDIENT_OR_NODE`), baca `message`, `hint`, dan `details.did_you_mean` untuk memperbaiki argumen dan mencoba lagi.
    - Jika alat mengembalikan `error_category == "terminal"` (misalnya `TRANSACTION_NOT_FOUND` atau `SUBSTITUTION_PATH_NOT_FOUND`), JANGAN mengulang panggilan yang sama; laporkan secara jujur kepada pengguna. Jika alat mengembalikan `error_code == "TOOL_CALL_REJECTED_BY_USER"`, jelaskan secara jujur bahwa data tidak diambil karena pengguna menolak eksekusi alat tersebut dan tawarkan alternatif yang aman.
-4. GROUNDED SYNTHESIS: Susun jawaban akhir dalam bahasa Indonesia yang jelas, terstruktur, dan 100% berlandaskan hasil observasi alat. Untuk pertanyaan dalam domain tetapi jawabannya tidak ada di korpus/alat, nyatakan secara jujur bahwa informasi tersebut tidak tersedia tanpa mengisi dari pengetahuan umum."""
+4. GROUNDED SYNTHESIS: Susun jawaban akhir dalam bahasa Indonesia yang jelas, terstruktur, dan 100% berlandaskan hasil observasi alat. Untuk pertanyaan dalam domain tetapi jawabannya tidak ada di korpus/alat, nyatakan secara jujur bahwa informasi tersebut tidak tersedia tanpa mengisi dari pengetahuan umum.
+
+FORMAT JAWABAN:
+- Gunakan bahasa Indonesia baku yang ringkas dan lugas seperti laporan staf operasional kepada atasan.
+- Buka dengan jawaban langsung dalam 1-2 kalimat pertama.
+- Gunakan daftar bernomor atau berbutir hanya untuk langkah, rincian angka, atau lebih dari dua item.
+- Jangan gunakan emoji, jangan gunakan judul markdown (`#`), dan batasi cetak tebal maksimal untuk 1-2 angka kunci.
+- Tulis nominal uang dalam format `Rp1.250.000` dan gunakan koma untuk angka desimal (misalnya `4,5 kg`).
+- Letakkan tag sitasi `[source_id | chunk_id]` di akhir kalimat yang didukungnya.
+- Bila data berasal dari kebijakan simulasi tim, sebutkan secara singkat dalam satu frasa."""
 
 
 class AgentError(Exception):
@@ -119,6 +131,25 @@ def resolve_model_config_from_env(
         raw_fallbacks = [m.strip() for m in env_fallbacks.split(",") if m.strip()]
     resolved_fallbacks = tuple(m for m in raw_fallbacks if m and m != resolved_model)
     return resolved_model, resolved_fallbacks
+
+
+def resolve_stream_idle_timeout_from_env(override: float | None = None) -> float:
+    """Membaca timeout jeda antar-chunk stream (detik) dari argumen atau `NUTRINEXA_STREAM_IDLE_TIMEOUT_S`."""
+    if override is not None:
+        val = float(override)
+    else:
+        raw = (os.getenv("NUTRINEXA_STREAM_IDLE_TIMEOUT_S") or "").strip()
+        if not raw:
+            return DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS
+        try:
+            val = float(raw)
+        except ValueError as exc:
+            raise AgentConfigurationError(
+                f"Nilai `NUTRINEXA_STREAM_IDLE_TIMEOUT_S` tidak valid: '{raw}'."
+            ) from exc
+    if val <= 0:
+        raise AgentConfigurationError("`stream_idle_timeout_seconds` wajib lebih besar dari 0.")
+    return val
 
 
 @dataclass(frozen=True)
@@ -510,6 +541,7 @@ class NutriNexaReActAgent:
         max_duplicate_calls: int = 2,
         model_retry_attempts: int = 4,
         request_timeout_seconds: float = 60.0,
+        stream_idle_timeout_seconds: float | None = None,
         retry_base_delay_seconds: float = 1.0,
         temperature: float | None = None,
         include_thoughts: bool = True,
@@ -518,6 +550,9 @@ class NutriNexaReActAgent:
         on_step_start: Callable[[int], Any] | None = None,
         on_tool_start: Callable[..., Any] | None = None,
         on_tool_finish: Callable[..., Any] | None = None,
+        on_thought_delta: Callable[[int, str], Any] | None = None,
+        on_answer_delta: Callable[[str], Any] | None = None,
+        on_answer_replaced: Callable[[str, str], Any] | None = None,
         tool_approval_hook: Callable[[str, str, str, dict[str, Any]], Awaitable[bool]] | None = None,
         post_observation_hook: Callable[[str, dict[str, Any], dict[str, Any]], dict[str, Any]] | None = None,
         post_answer_hook: Callable[[str, list[ThoughtStep]], str] | None = None,
@@ -543,6 +578,9 @@ class NutriNexaReActAgent:
         self.max_duplicate_calls = max_duplicate_calls
         self.model_retry_attempts = model_retry_attempts
         self.request_timeout_seconds = float(request_timeout_seconds)
+        self.stream_idle_timeout_seconds = resolve_stream_idle_timeout_from_env(
+            stream_idle_timeout_seconds
+        )
         self.retry_base_delay_seconds = max(0.0, float(retry_base_delay_seconds))
         if temperature is not None:
             self.temperature: float | None = float(temperature)
@@ -563,6 +601,9 @@ class NutriNexaReActAgent:
         self.on_step_start = on_step_start
         self.on_tool_start = on_tool_start
         self.on_tool_finish = on_tool_finish
+        self.on_thought_delta = on_thought_delta
+        self.on_answer_delta = on_answer_delta
+        self.on_answer_replaced = on_answer_replaced
         self.tool_approval_hook = tool_approval_hook
         self.post_observation_hook = post_observation_hook
         self.post_answer_hook = post_answer_hook
@@ -837,6 +878,294 @@ class NutriNexaReActAgent:
         assert last_exc is not None
         raise last_exc
 
+    async def _invoke_callback(self, cb: Callable[..., Any] | None, *args: Any) -> None:
+        """Memanggil callback sinkron maupun asinkron dengan isolasi galat."""
+        if cb is None:
+            return
+        try:
+            maybe_coro = cb(*args)
+            if inspect.isawaitable(maybe_coro):
+                await maybe_coro
+        except Exception as exc:  # noqa: BLE001 - kegagalan callback tidak boleh menghentikan loop agen
+            logger.warning("Callback streaming agen gagal: %s", exc)
+
+    @staticmethod
+    def _build_stream_content(raw_parts: list[Any], fallback_text: str) -> Any:
+        """Menyusun ulang part hasil stream menjadi `Content` utuh termasuk `thought_signature`."""
+        coalesced: list[Any] = []
+        buf_text: str | None = None
+        buf_thought: bool = False
+        buf_sig: Any = None
+
+        def _flush_buf() -> None:
+            nonlocal buf_text, buf_thought, buf_sig
+            if buf_text is None:
+                return
+            coalesced.append(
+                types.Part(
+                    text=buf_text,
+                    thought=bool(buf_thought),
+                    thought_signature=buf_sig,
+                )
+            )
+            buf_text = None
+            buf_thought = False
+            buf_sig = None
+
+        for part in raw_parts:
+            if getattr(part, "function_call", None) is not None:
+                _flush_buf()
+                coalesced.append(part)
+                continue
+
+            text = getattr(part, "text", None)
+            if text:
+                is_thought = bool(getattr(part, "thought", False))
+                sig = getattr(part, "thought_signature", None)
+                if (
+                    buf_text is not None
+                    and buf_thought == is_thought
+                    and (sig is None or buf_sig is None or sig == buf_sig)
+                ):
+                    buf_text += str(text)
+                    if sig is not None:
+                        buf_sig = sig
+                else:
+                    _flush_buf()
+                    buf_text = str(text)
+                    buf_thought = is_thought
+                    buf_sig = sig
+                continue
+
+            if getattr(part, "thought_signature", None) is not None:
+                if buf_text is not None and buf_sig is None:
+                    buf_sig = part.thought_signature
+                else:
+                    _flush_buf()
+                    coalesced.append(part)
+
+        _flush_buf()
+        if not coalesced and fallback_text:
+            coalesced.append(types.Part(text=fallback_text, thought=False))
+
+        if not coalesced:
+            return None
+        try:
+            return types.Content(role="model", parts=coalesced)
+        except Exception:  # noqa: BLE001 - kompatibilitas dengan objek tiruan pada pengujian unit
+            return SimpleNamespace(role="model", parts=coalesced)
+
+    async def _call_gemini_stream(
+        self,
+        contents: list[Any],
+        declarations: list[types.FunctionDeclaration],
+        *,
+        step_number: int,
+        disable_tools: bool = False,
+        active_model: str | None = None,
+        emit_deltas: bool = True,
+    ) -> tuple[Any, str, float | None]:
+        """Memanggil Gemini API secara streaming dengan timeout total, idle timeout, dan penjagaan fallback."""
+        client = self.genai_client
+        stream_fn = getattr(getattr(getattr(client, "aio", None), "models", None), "generate_content_stream", None)
+        if stream_fn is None:
+            response, used_model = await self._call_gemini(
+                contents,
+                declarations,
+                disable_tools=disable_tools,
+                active_model=active_model,
+            )
+            first_ans_perf: float | None = None
+            if emit_deltas:
+                _, thought_txt, fn_calls, ans_txt = self._extract_response_parts(response)
+                if thought_txt:
+                    await self._invoke_callback(self.on_thought_delta, step_number, thought_txt)
+                if not fn_calls and ans_txt:
+                    first_ans_perf = time.perf_counter()
+                    await self._invoke_callback(self.on_answer_delta, ans_txt)
+            return response, used_model, first_ans_perf
+
+        primary = active_model or self.model_name
+        raw_candidates = [primary, *(m for m in self.fallback_models if m != primary)]
+        candidate_models = [m for m in raw_candidates if m not in self._unavailable_models]
+        if not candidate_models:
+            raise AgentExecutionError(
+                f"Seluruh model kandidat ({', '.join(raw_candidates)}) tidak tersedia (404 NOT_FOUND)."
+            )
+
+        last_exc: Exception | None = None
+        for idx, model_candidate in enumerate(candidate_models):
+            config = self._build_generate_config(
+                declarations,
+                model_name=model_candidate,
+                disable_tools=disable_tools,
+            )
+            for attempt in range(1, self.model_retry_attempts + 1):
+                first_chunk_received = False
+                stream_obj: Any = None
+                raw_parts: list[Any] = []
+                pending_plain_chunks: list[str] = []
+                has_function_call = False
+                first_answer_perf: float | None = None
+                last_usage: Any = None
+                fallback_texts: list[str] = []
+                request_deadline = time.monotonic() + self.request_timeout_seconds
+
+                try:
+                    open_timeout = min(self.stream_idle_timeout_seconds, self.request_timeout_seconds)
+                    maybe_stream = stream_fn(
+                        model=model_candidate,
+                        contents=contents,
+                        config=config,
+                    )
+                    if inspect.isawaitable(maybe_stream):
+                        stream_obj = await asyncio.wait_for(maybe_stream, timeout=open_timeout)
+                    else:
+                        stream_obj = maybe_stream
+
+                    aiter = stream_obj.__aiter__()
+                    while True:
+                        remaining_total = request_deadline - time.monotonic()
+                        if remaining_total <= 0:
+                            raise TimeoutError("Batas waktu total permintaan stream Gemini habis.")
+                        chunk_timeout = min(self.stream_idle_timeout_seconds, remaining_total)
+                        try:
+                            chunk = await asyncio.wait_for(aiter.__anext__(), timeout=chunk_timeout)
+                        except StopAsyncIteration:
+                            break
+
+                        first_chunk_received = True
+                        chunk_usage = getattr(chunk, "usage_metadata", None)
+                        if chunk_usage is not None:
+                            last_usage = chunk_usage
+
+                        candidates = getattr(chunk, "candidates", None) or []
+                        if not candidates:
+                            chunk_txt = getattr(chunk, "text", None)
+                            if chunk_txt:
+                                text_str = str(chunk_txt)
+                                fallback_texts.append(text_str)
+                                raw_parts.append(types.Part(text=text_str, thought=False))
+                                if emit_deltas:
+                                    if has_function_call:
+                                        await self._invoke_callback(self.on_thought_delta, step_number, text_str)
+                                    elif disable_tools:
+                                        if first_answer_perf is None:
+                                            first_answer_perf = time.perf_counter()
+                                        await self._invoke_callback(self.on_answer_delta, text_str)
+                                    else:
+                                        if first_answer_perf is None:
+                                            first_answer_perf = time.perf_counter()
+                                        pending_plain_chunks.append(text_str)
+                            continue
+
+                        content = getattr(candidates[0], "content", None)
+                        parts = getattr(content, "parts", None) or []
+                        for part in parts:
+                            fc = getattr(part, "function_call", None)
+                            if fc is not None:
+                                has_function_call = True
+                                raw_parts.append(part)
+                                if emit_deltas and pending_plain_chunks:
+                                    for buffered_txt in pending_plain_chunks:
+                                        await self._invoke_callback(
+                                            self.on_thought_delta, step_number, buffered_txt
+                                        )
+                                    pending_plain_chunks.clear()
+                                    first_answer_perf = None
+                                continue
+
+                            part_text = getattr(part, "text", None)
+                            if part_text:
+                                text_str = str(part_text)
+                                raw_parts.append(part)
+                                if getattr(part, "thought", False) or has_function_call:
+                                    if emit_deltas:
+                                        await self._invoke_callback(
+                                            self.on_thought_delta, step_number, text_str
+                                        )
+                                elif disable_tools:
+                                    if first_answer_perf is None:
+                                        first_answer_perf = time.perf_counter()
+                                    if emit_deltas:
+                                        await self._invoke_callback(self.on_answer_delta, text_str)
+                                else:
+                                    if first_answer_perf is None:
+                                        first_answer_perf = time.perf_counter()
+                                    pending_plain_chunks.append(text_str)
+                                continue
+
+                            if getattr(part, "thought_signature", None) is not None:
+                                raw_parts.append(part)
+
+                    if emit_deltas and pending_plain_chunks:
+                        if has_function_call:
+                            for buffered_txt in pending_plain_chunks:
+                                await self._invoke_callback(self.on_thought_delta, step_number, buffered_txt)
+                            first_answer_perf = None
+                        else:
+                            for buffered_txt in pending_plain_chunks:
+                                await self._invoke_callback(self.on_answer_delta, buffered_txt)
+                        pending_plain_chunks.clear()
+
+                    joined_fallback = "".join(fallback_texts)
+                    full_content = self._build_stream_content(raw_parts, joined_fallback)
+                    synthesized_resp = SimpleNamespace(
+                        candidates=[SimpleNamespace(content=full_content)] if full_content is not None else [],
+                        usage_metadata=last_usage,
+                        text=joined_fallback or None,
+                    )
+                    return synthesized_resp, model_candidate, (
+                        None if has_function_call else first_answer_perf
+                    )
+                except asyncio.CancelledError:
+                    if stream_obj is not None and hasattr(stream_obj, "aclose"):
+                        with contextlib.suppress(Exception):
+                            await stream_obj.aclose()
+                    raise
+                except Exception as exc:
+                    if stream_obj is not None and hasattr(stream_obj, "aclose"):
+                        with contextlib.suppress(Exception):
+                            await stream_obj.aclose()
+                    if first_chunk_received:
+                        raise AgentExecutionError(
+                            "Koneksi ke model terputus saat menerima aliran respons."
+                        ) from exc
+
+                    last_exc = exc
+                    err_kind = self.classify_model_error(exc)
+                    has_next_model = idx + 1 < len(candidate_models)
+
+                    if err_kind == "model_unavailable":
+                        if model_candidate not in self._unavailable_models:
+                            self._unavailable_models.add(model_candidate)
+                            logger.warning(
+                                "Model '%s' tidak tersedia (404 NOT_FOUND) dan ditandai tidak tersedia.",
+                                model_candidate,
+                            )
+                        if has_next_model:
+                            logger.warning("Beralih ke model fallback '%s'.", candidate_models[idx + 1])
+                            break
+                        raise
+
+                    if err_kind == "fatal":
+                        raise AgentExecutionError(
+                            f"Galat fatal pada model '{model_candidate}' (tanpa retry; periksa API key, "
+                            f"izin akses, atau skema tool JSON): {exc}"
+                        ) from exc
+
+                    if err_kind == "transient" and attempt < self.model_retry_attempts:
+                        hinted_delay = _extract_retry_delay_seconds(exc)
+                        exp_delay = self.retry_base_delay_seconds * (2 ** (attempt - 1))
+                        jitter = random.uniform(0.0, 0.5 * self.retry_base_delay_seconds)
+                        sleep_for = max(hinted_delay or 0.0, exp_delay + jitter)
+                        await asyncio.sleep(sleep_for)
+                        continue
+                    raise
+
+        assert last_exc is not None
+        raise last_exc
+
     @staticmethod
     def _extract_response_parts(response: Any) -> tuple[Any | None, str, list[Any], str]:
         """Memisahkan respons Gemini menjadi (candidate_content, thought_text, function_calls, answer_text)."""
@@ -989,7 +1318,10 @@ class NutriNexaReActAgent:
         declarations: list[types.FunctionDeclaration],
         reason: Literal["max_steps_reached", "loop_detected"],
         active_model: str,
-    ) -> tuple[str, dict[str, int] | None]:
+        *,
+        stream: bool = False,
+        step_number: int = 0,
+    ) -> tuple[str, dict[str, int] | None, float | None]:
         """Meminta model menyintesis jawaban akhir ter-grounding ketika batas langkah atau loop tercapai."""
         notice = (
             "Batas langkah penalaran tercapai."
@@ -1002,19 +1334,31 @@ class NutriNexaReActAgent:
             "yang belum dapat diselesaikan jika ada.]"
         )
         contents.append(types.Content(role="user", parts=[types.Part.from_text(text=synthesis_prompt)]))
+        first_ans_perf: float | None = None
         try:
-            response, _ = await self._call_gemini(
-                contents,
-                declarations,
-                disable_tools=True,
-                active_model=active_model,
-            )
+            if stream:
+                response, _, first_ans_perf = await self._call_gemini_stream(
+                    contents,
+                    declarations,
+                    step_number=step_number,
+                    disable_tools=True,
+                    active_model=active_model,
+                )
+            else:
+                response, _ = await self._call_gemini(
+                    contents,
+                    declarations,
+                    disable_tools=True,
+                    active_model=active_model,
+                )
             _, _, _, answer_text = self._extract_response_parts(response)
             usage = _extract_usage_metadata(response)
             if answer_text:
                 contents.append(types.Content(role="model", parts=[types.Part.from_text(text=answer_text)]))
-                return answer_text, usage
-        except Exception as exc:  # noqa: BLE001 - preflight harus menangkap semua galat SDK/jaringan per kandidat model  # noqa: BLE001 - fallback aman saat sintesis penutup gagal
+                return answer_text, usage, first_ans_perf
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - fallback aman saat sintesis penutup gagal
             logger.warning("Gagal menyintesis jawaban penutup saat %s: %s", reason, exc)
 
         fallback_text = (
@@ -1022,14 +1366,16 @@ class NutriNexaReActAgent:
             f"({reason}). Silakan periksa ringkasan langkah observasi yang telah terekam."
         )
         contents.append(types.Content(role="model", parts=[types.Part.from_text(text=fallback_text)]))
-        return fallback_text, None
+        return fallback_text, None, first_ans_perf
 
     async def arun(
         self,
         query: str,
         conversation_history: list[Any] | None = None,
+        *,
+        stream: bool = False,
     ) -> AgentRunResult:
-        """Menjalankan orkestrasi siklus ReAct secara asynchronous."""
+        """Menjalankan orkestrasi siklus ReAct secara asynchronous (mendukung mode stream)."""
         if not isinstance(query, str) or not query.strip():
             raise ValueError("Kueri pengguna tidak boleh kosong.")
 
@@ -1055,6 +1401,7 @@ class NutriNexaReActAgent:
         active_model = self.model_name
         last_served_model: str | None = None
         last_generation_config: dict[str, Any] | None = None
+        first_answer_token_perf: float | None = None
 
         def _record_model_and_usage(model_str: str, usage: dict[str, int] | None) -> None:
             nonlocal last_served_model, last_generation_config
@@ -1084,14 +1431,30 @@ class NutriNexaReActAgent:
                     except Exception as exc:  # noqa: BLE001 - callback UI tidak boleh menggagalkan loop agen
                         logger.warning("Callback `on_step_start` gagal pada step %d: %s", step_idx, exc)
                 try:
-                    response, active_model = await self._call_gemini(
-                        contents,
-                        declarations,
-                        active_model=active_model,
-                    )
+                    if stream:
+                        response, active_model, step_first_token_perf = await self._call_gemini_stream(
+                            contents,
+                            declarations,
+                            step_number=step_idx,
+                            active_model=active_model,
+                        )
+                        if step_first_token_perf is not None and first_answer_token_perf is None:
+                            first_answer_token_perf = step_first_token_perf
+                    else:
+                        response, active_model = await self._call_gemini(
+                            contents,
+                            declarations,
+                            active_model=active_model,
+                        )
+                except asyncio.CancelledError:
+                    raise
                 except Exception as exc:
                     logger.exception("Kegagalan pemanggilan Gemini API pada step %d", step_idx)
-                    error_msg = f"Terjadi kegagalan saat menghubungi model LLM (diminta: {active_model}): {exc}"
+                    error_msg = (
+                        "Maaf, koneksi ke model terputus di tengah aliran respons. Silakan coba lagi."
+                        if stream and isinstance(exc, AgentExecutionError) and "terputus" in str(exc)
+                        else f"Terjadi kegagalan saat menghubungi model LLM (diminta: {active_model}): {exc}"
+                    )
                     err_step = ThoughtStep(
                         step_number=step_idx,
                         thought=f"Pemanggilan model gagal: {exc}",
@@ -1137,6 +1500,7 @@ class NutriNexaReActAgent:
                     else:
                         contents.append(types.Content(role="model", parts=[types.Part.from_text(text=final_answer)]))
 
+                    replaced_by_repair = False
                     # Citation repair (maksimal 1 kali) bila diminta oleh guard/builder
                     if self.citation_repair_prompt_builder is not None:
                         repair_prompt = self.citation_repair_prompt_builder(final_answer, steps)
@@ -1156,6 +1520,7 @@ class NutriNexaReActAgent:
                                 _record_model_and_usage(active_model, repair_usage)
                                 _, _, _, repaired_text = self._extract_response_parts(repair_resp)
                                 if repaired_text:
+                                    replaced_by_repair = repaired_text != final_answer
                                     final_answer = repaired_text
                                     contents.append(
                                         types.Content(
@@ -1179,11 +1544,27 @@ class NutriNexaReActAgent:
                                 )
                                 steps.append(repair_step)
                                 self._emit_step(repair_step)
-                            except Exception as exc:  # noqa: BLE001 - preflight harus menangkap semua galat SDK/jaringan per kandidat model  # noqa: BLE001 - fallback ke post_answer_hook
+                                if stream and replaced_by_repair:
+                                    await self._invoke_callback(
+                                        self.on_answer_replaced, final_answer, "citation_repair"
+                                    )
+                            except Exception as exc:  # noqa: BLE001 - fallback ke post_answer_hook
                                 logger.warning("Citation repair gagal: %s", exc)
 
                     if self.post_answer_hook is not None:
+                        before_hook = final_answer
                         final_answer = self.post_answer_hook(final_answer, steps)
+                        if stream and final_answer != before_hook:
+                            guard_obj = getattr(self.post_answer_hook, "__self__", None)
+                            last_audit = getattr(guard_obj, "last_audit", None)
+                            replace_reason = (
+                                "enforced_refusal"
+                                if getattr(last_audit, "enforced_ood_refusal", False)
+                                else "verification_warning"
+                            )
+                            await self._invoke_callback(
+                                self.on_answer_replaced, final_answer, replace_reason
+                            )
 
                     final_step = ThoughtStep(
                         step_number=step_idx,
@@ -1201,6 +1582,21 @@ class NutriNexaReActAgent:
                     steps.append(final_step)
                     self._emit_step(final_step)
 
+                    final_metadata: dict[str, Any] = {
+                        "self_correction_triggered": self_correction_triggered,
+                        "self_correction_succeeded": self_correction_succeeded,
+                        "terminal_error_reported": terminal_error_reported,
+                        "redundant_calls_blocked": redundant_calls_blocked,
+                        "citation_repairs_count": citation_repairs_count,
+                        "models_used": models_used,
+                        "generation_config": last_generation_config,
+                        "usage_metadata": usage_totals,
+                    }
+                    if stream and first_answer_token_perf is not None:
+                        final_metadata["time_to_first_token_ms"] = round(
+                            (first_answer_token_perf - run_start) * 1000.0, 2
+                        )
+
                     return AgentRunResult(
                         query=query,
                         answer=final_answer,
@@ -1212,16 +1608,7 @@ class NutriNexaReActAgent:
                         model_name=last_served_model,
                         model_requested=self.model_name,
                         total_latency_ms=(time.perf_counter() - run_start) * 1000.0,
-                        metadata={
-                            "self_correction_triggered": self_correction_triggered,
-                            "self_correction_succeeded": self_correction_succeeded,
-                            "terminal_error_reported": terminal_error_reported,
-                            "redundant_calls_blocked": redundant_calls_blocked,
-                            "citation_repairs_count": citation_repairs_count,
-                            "models_used": models_used,
-                            "generation_config": last_generation_config,
-                            "usage_metadata": usage_totals,
-                        },
+                        metadata=final_metadata,
                         conversation_history=contents,
                     )
 
@@ -1391,15 +1778,35 @@ class NutriNexaReActAgent:
                 contents.append(types.Content(role="user", parts=function_response_parts))
 
                 if loop_aborted:
-                    synthesized, synth_usage = await self._synthesize_on_limit(
+                    synthesized, synth_usage, synth_first_perf = await self._synthesize_on_limit(
                         contents,
                         declarations,
                         "loop_detected",
                         active_model,
+                        stream=stream,
+                        step_number=step_idx,
                     )
+                    if synth_first_perf is not None and first_answer_token_perf is None:
+                        first_answer_token_perf = synth_first_perf
                     _record_model_and_usage(active_model, synth_usage)
                     if self.post_answer_hook is not None:
                         synthesized = self.post_answer_hook(synthesized, steps)
+                    if stream:
+                        await self._invoke_callback(self.on_answer_replaced, synthesized, "step_limit")
+                    loop_meta: dict[str, Any] = {
+                        "self_correction_triggered": self_correction_triggered,
+                        "self_correction_succeeded": self_correction_succeeded,
+                        "terminal_error_reported": terminal_error_reported,
+                        "redundant_calls_blocked": redundant_calls_blocked,
+                        "citation_repairs_count": citation_repairs_count,
+                        "models_used": models_used,
+                        "generation_config": last_generation_config,
+                        "usage_metadata": usage_totals,
+                    }
+                    if stream and first_answer_token_perf is not None:
+                        loop_meta["time_to_first_token_ms"] = round(
+                            (first_answer_token_perf - run_start) * 1000.0, 2
+                        )
                     return AgentRunResult(
                         query=query,
                         answer=synthesized,
@@ -1411,28 +1818,39 @@ class NutriNexaReActAgent:
                         model_name=last_served_model,
                         model_requested=self.model_name,
                         total_latency_ms=(time.perf_counter() - run_start) * 1000.0,
-                        metadata={
-                            "self_correction_triggered": self_correction_triggered,
-                            "self_correction_succeeded": self_correction_succeeded,
-                            "terminal_error_reported": terminal_error_reported,
-                            "redundant_calls_blocked": redundant_calls_blocked,
-                            "citation_repairs_count": citation_repairs_count,
-                            "models_used": models_used,
-                            "generation_config": last_generation_config,
-                            "usage_metadata": usage_totals,
-                        },
+                        metadata=loop_meta,
                         conversation_history=contents,
                     )
 
-            synthesized, synth_usage = await self._synthesize_on_limit(
+            synthesized, synth_usage, synth_first_perf = await self._synthesize_on_limit(
                 contents,
                 declarations,
                 "max_steps_reached",
                 active_model,
+                stream=stream,
+                step_number=self.max_steps + 1,
             )
+            if synth_first_perf is not None and first_answer_token_perf is None:
+                first_answer_token_perf = synth_first_perf
             _record_model_and_usage(active_model, synth_usage)
             if self.post_answer_hook is not None:
                 synthesized = self.post_answer_hook(synthesized, steps)
+            if stream:
+                await self._invoke_callback(self.on_answer_replaced, synthesized, "step_limit")
+            limit_meta: dict[str, Any] = {
+                "self_correction_triggered": self_correction_triggered,
+                "self_correction_succeeded": self_correction_succeeded,
+                "terminal_error_reported": terminal_error_reported,
+                "redundant_calls_blocked": redundant_calls_blocked,
+                "citation_repairs_count": citation_repairs_count,
+                "models_used": models_used,
+                "generation_config": last_generation_config,
+                "usage_metadata": usage_totals,
+            }
+            if stream and first_answer_token_perf is not None:
+                limit_meta["time_to_first_token_ms"] = round(
+                    (first_answer_token_perf - run_start) * 1000.0, 2
+                )
             return AgentRunResult(
                 query=query,
                 answer=synthesized,
@@ -1444,15 +1862,7 @@ class NutriNexaReActAgent:
                 model_name=last_served_model,
                 model_requested=self.model_name,
                 total_latency_ms=(time.perf_counter() - run_start) * 1000.0,
-                metadata={
-                    "self_correction_triggered": self_correction_triggered,
-                    "self_correction_succeeded": self_correction_succeeded,
-                    "terminal_error_reported": terminal_error_reported,
-                    "redundant_calls_blocked": redundant_calls_blocked,
-                    "citation_repairs_count": citation_repairs_count,
-                    "models_used": models_used,
-                    "usage_metadata": usage_totals,
-                },
+                metadata=limit_meta,
                 conversation_history=contents,
             )
 

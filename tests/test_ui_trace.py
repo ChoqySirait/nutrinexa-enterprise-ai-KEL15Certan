@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from src.ui.contracts import RunViewState, StepView, ToolCallView
 from src.ui.presenters.trace import CSS, render_run_summary, render_trace_panel
-from src.ui.texts import EMPTY_STATES
+from src.ui.texts import EMPTY_STATES, ERROR_MESSAGES, TOOL_LABELS, TOOL_STATUS_LABELS
 
 
 def test_render_trace_panel_empty_and_details_accordion() -> None:
@@ -19,7 +19,7 @@ def test_render_trace_panel_empty_and_details_accordion() -> None:
                 thought="Periksa katalog dulu.",
                 action_name="list_food_catalog",
                 action_source="mcp",
-                observation_summary="status=ok, 10 bahan",
+                observation_summary='{"status": "ok", "data": {"items": [1, 2]}}',
                 latency_ms=45.2,
                 finished=True,
             ),
@@ -46,21 +46,20 @@ def test_render_trace_panel_empty_and_details_accordion() -> None:
     )
 
     html_out = render_trace_panel(state)
-    assert html_out.count("<details ") == 2
+    assert html_out.count("<details class='nx-card") == 2
     assert html_out.count("<summary class='nx-trace-head'>") == 2
-    assert "Langkah 1" in html_out
-    assert "Langkah 2" in html_out
-    assert "Thought" in html_out
-    assert "nx-trace-stage-thought" in html_out
-    assert "Action (mcp)" in html_out
-    assert "nx-trace-stage-action" in html_out
-    assert "Observation [OK]" in html_out
-    assert "nx-trace-stage-obs" in html_out
-    assert "FINAL_ANSWER" in html_out
+    assert f"Langkah 1 · {TOOL_LABELS['list_food_catalog']} · {TOOL_STATUS_LABELS['ok']} · 0,05 detik" in html_out
+    assert f"Langkah 2 · Menyusun jawaban · {TOOL_STATUS_LABELS['ok']} · 0,08 detik" in html_out
+    assert "Pertimbangan" in html_out
+    assert "Tindakan" in html_out
+    assert "Hasil" in html_out
+    assert "Ditemukan 2 data bahan" in html_out
+    assert "Menyusun jawaban akhir" in html_out
+    assert "Detail teknis" in html_out
     assert "gemini-2.5-flash" in html_out
-    assert "&quot;limit&quot;: 10" in html_out
+    assert "<b>limit:</b> 10" in html_out
     # Langkah selesai pertama tertutup, langkah terakhir terbuka
-    first_details, second_details = html_out.split("<details ", 2)[1:]
+    first_details, second_details = html_out.split("<details class='nx-card", 2)[1:]
     assert not first_details.split(">", 1)[0].endswith(" open")
     assert " open" in second_details.split(">", 1)[0]
     assert ".nx-trace-accordion" in CSS
@@ -76,7 +75,7 @@ def test_render_trace_panel_self_correction_and_error_step() -> None:
                 thought="Cek stok daging sapii.",
                 action_name="check_inventory_stock",
                 action_source="mcp",
-                observation_summary="Bahan 'daging sapii' tidak ditemukan. Saran: Daging Sapi.",
+                observation_summary='{"status": "error", "error_code": "INVENTORY_ITEM_NOT_FOUND"}',
                 is_error=True,
                 error_category="recoverable",
                 latency_ms=25.0,
@@ -87,7 +86,7 @@ def test_render_trace_panel_self_correction_and_error_step() -> None:
                 thought="Perbaiki nama bahan ke 'Daging Sapi' sesuai saran.",
                 action_name="check_inventory_stock",
                 action_source="mcp",
-                observation_summary="Daging Sapi: stock_kg=0.0",
+                observation_summary='{"status": "ok", "data": {"items": [{"item_name": "Daging Sapi"}]}}',
                 is_self_correction=True,
                 latency_ms=30.0,
                 finished=True,
@@ -116,14 +115,13 @@ def test_render_trace_panel_self_correction_and_error_step() -> None:
     )
 
     html_out = render_trace_panel(state)
-    assert "ERROR · recoverable" in html_out
+    assert TOOL_STATUS_LABELS["recoverable"] in html_out
+    assert ERROR_MESSAGES["INVENTORY_ITEM_NOT_FOUND"] in html_out
     assert "INVENTORY_ITEM_NOT_FOUND" in html_out
-    assert "Observation [ERROR] · recoverable" in html_out
-    assert "SELF-CORRECTION" in html_out
-    assert "Koreksi Diri:" in html_out
-    assert "&quot;item_name&quot;: &quot;Daging Sapi&quot;" in html_out
+    assert "Agen memperbaiki langkah sebelumnya" in html_out
+    assert "<b>item_name:</b> Daging Sapi" in html_out
     # Kedua langkah (error & self-correction) otomatis terbuka
-    assert html_out.count(" open>") == 2
+    assert html_out.count("nx-trace-accordion' open>") == 2
 
 
 def test_render_run_summary_formats_all_metrics() -> None:
@@ -133,17 +131,17 @@ def test_render_run_summary_formats_all_metrics() -> None:
         steps=[StepView(step_number=1), StepView(step_number=2)],
         tool_calls=[ToolCallView(call_id="c1", tool_name="t", source="mcp")],
         self_corrections=1,
-        time_to_first_token_ms=312.4,
-        total_latency_ms=980.7,
+        time_to_first_token_ms=426.0,
+        total_latency_ms=1530.0,
         model_name="gemini-2.5-flash",
     )
     summary = render_run_summary(state)
     assert "2 langkah" in summary
-    assert "1 panggilan alat" in summary
-    assert "1 koreksi diri" in summary
-    assert "TTFT 312 ms" in summary
-    assert "Total 981 ms" in summary
-    assert "Model gemini-2.5-flash" in summary
+    assert "1 alat" in summary
+    assert "1 perbaikan" in summary
+    assert "respons pertama 0,4 detik" in summary
+    assert "selesai 1,5 detik" in summary
+    assert "model gemini-2.5-flash" in summary
 
 
 def test_trace_presenter_escapes_xss_payloads() -> None:
@@ -178,11 +176,12 @@ def test_trace_presenter_escapes_xss_payloads() -> None:
     panel = render_trace_panel(state)
     assert "<script>" not in panel
     assert "<img " not in panel
-    assert "<svg " not in panel
+    assert "onload=" not in panel
     assert "ontoggle=" not in panel or "&lt;details open ontoggle=" in panel
     assert "&lt;script&gt;alert(&#x27;thought&#x27;)&lt;/script&gt;" in panel
     assert "&lt;script&gt;alert(&#x27;args&#x27;)&lt;/script&gt;" in panel
     assert "&lt;script&gt;ERR&lt;/script&gt;" in panel
+    assert "&lt;svg onload=alert(1)&gt;" in panel or "&lt;img src=x onerror=alert(1)&gt;" in panel
 
     summary = render_run_summary(state)
     assert "<script>" not in summary
@@ -192,12 +191,12 @@ def test_trace_presenter_escapes_xss_payloads() -> None:
 def test_trace_panel_handles_failed_cancelled_rejected_and_postprocess() -> None:
     failed_empty = RunViewState(query="q", status="failed", error_message="<script>err</script>")
     failed_html = render_trace_panel(failed_empty)
-    assert "GAGAL" in failed_html
+    assert TOOL_STATUS_LABELS["error"] in failed_html
     assert "<script>" not in failed_html
     assert "&lt;script&gt;err&lt;/script&gt;" in failed_html
 
     cancelled_empty = RunViewState(query="q", status="cancelled")
-    assert "DIBATALKAN" in render_trace_panel(cancelled_empty)
+    assert "Dihentikan" in render_trace_panel(cancelled_empty)
 
     rejected_state = RunViewState(
         query="q",
@@ -225,5 +224,5 @@ def test_trace_panel_handles_failed_cancelled_rejected_and_postprocess() -> None
         ],
     )
     rejected_html = render_trace_panel(rejected_state)
-    assert "DITOLAK PENGGUNA" in rejected_html
-    assert "citation repair" in rejected_html
+    assert TOOL_STATUS_LABELS["rejected"] in rejected_html
+    assert "diperbaiki setelah verifikasi" in rejected_html

@@ -278,9 +278,9 @@ if status.ready:
 
 ---
 
-## 🖥️ Milestone 5 — Purwarupa Antarmuka Web Gradio & Integrasi Sistem
+## 🖥️ Milestone 5 — Dashboard Web Interaktif Gradio & Integrasi Ujung-ke-Ujung
 
-Milestone 5 mengemas seluruh *pipeline* agen cerdas (M1–M4) ke dalam dashboard web interaktif berbasis **Gradio** (`app.py`) dengan transparansi penuh, kendali *Human-in-the-Loop*, validasi masukan, dan ketahanan ujung-ke-ujung.
+Milestone 5 mengemas seluruh *pipeline* agen cerdas (M1–M4) ke dalam dashboard web interaktif berbasis **Gradio** (`app.py`) dengan streaming token nyata, transparansi penalaran, verifikasi sitasi dan klaim non-numerik, kendali *Human-in-the-Loop*, serta ketahanan ujung-ke-ujung.
 
 ### Arsitektur & Alur Data UI
 ```text
@@ -296,45 +296,48 @@ UiHandlers (src/ui/handlers.py) ◄── presenters (sources, trace, status, ch
 build_demo() (src/ui/layout.py) ◄── app.py
 ```
 
-### Fitur Cerdas, Transparansi & Indikator Status MCP (Bobot 40%)
-- **Indikator Status Sistem & Alat MCP (`src/ui/presenters/status.py`):**
-  - **Header Status (`render_health_chips`):** Menampilkan kesiapan **Model Gemini** aktif, jumlah chunk **ChromaDB**, status **SQLite** (`SQLite OK` / `SQLite belum siap`), jumlah alat **MCP**, dan status **API Key** (`API Key OK` / `API Key belum ada`) dengan indikator warna (*live*, *warning*, *error*).
-  - **Banner Kesehatan (`render_health_banner`):** Memberi peringatan eksplisit bila ada subsistem yang belum siap atau bila aplikasi dijalankan dalam mode simulasi (`--fake-backend`).
-  - **Tabel Panggilan & Daftar Alat MCP (`render_tool_table`):** Menampilkan riwayat panggilan alat pada *run* terakhir (nama alat, sumber `mcp`/`rag`, status berlabel Bahasa Indonesia, latensi `ms`, dan `error_code`) serta daftar seluruh alat MCP terdaftar.
-- **Transparansi Penalaran & Sitasi Grounding (`src/ui/presenters/sources.py`, `trace.py`):**
-  - Pengaliran token jawaban (*streaming*), panel kutipan dokumen terhubung (*grounded sources*) beserta badge audit sitasi, dan accordion jejak berpikir ReAct (`<details>` Thought–Action–Observation).
+### Streaming Token Nyata & Keamanan Aliran
+- **Streaming `google-genai` (`src/agent_core.py`, `src/agent_service.py`):** Ketika `stream=True`, agen memanggil `client.aio.models.generate_content_stream(...)` dan menyalurkan `thought_delta` untuk bagian pemikiran serta `answer_delta` hanya pada giliran jawaban akhir (teks sebelum pemanggilan alat ditahan agar tidak bocor sebagai draf jawaban).
+- **Integritas & Ketahanan:** Seluruh `part` termasuk `thought_signature` disusun ulang menjadi `candidate.content` utuh untuk riwayat percakapan; jeda antar-chunk dijaga oleh `NUTRINEXA_STREAM_IDLE_TIMEOUT_S` (default 30 detik); *retry*/*fallback* hanya berlaku sebelum chunk pertama diterima; pembatalan menutup iterator secara bersih tanpa mengubah `ConversationSession`. Bila jawaban ter-stream diperbarui pasca-audit, backend mengirim `answer_replaced` (`citation_repair`, `verification_warning`, `enforced_refusal`, `step_limit`).
 
-### Desain Interaksi Human-AI, Validasi Input & Etika (Bobot 30%)
-- **Validasi & Normalisasi Masukan (`src/ui/validation.py`):** `normalize_query()` membersihkan karakter kontrol tak terlihat dan spasi berlebih; `validate_query()` menolak masukan kosong, melebihi batas karakter (`max_input_chars`), kondisi agen sedang sibuk, atau sistem belum siap sebelum memanggil backend.
-- **Teks Etika & Kendali Pengguna (`src/ui/texts.py`, `src/ui/feedback.py`):**
-  - *Disclaimer* antarmuka menegaskan sifat data simulasi dan kewajiban rujukan sumber.
-  - Persetujuan alat *Human-in-the-Loop* (`Setujui`/`Tolak`), tombol *Stop*, *Ulangi jawaban*, *Sesi baru*, serta pencatat umpan balik *like/dislike* (`FeedbackLogger` -> `reports/ui_feedback.jsonl`) tanpa menyimpan data sensitif.
-  - Tata letak responsif pada viewport desktop (`1440 px`) dan mobile satu kolom (`390 px`), dengan seluruh teks dinamis di-*escape* (`html.escape`).
+### Verifikasi dukungan klaim
+- **Audit Klaim Non-Numerik (`HallucinationGuard`, `src/rag_knowledge_tool.py`):** Selain memeriksa tag sitasi dan angka, penjaga audit menghitung rasio tumpang-tindih kata isi ter-stem ringan (Bahasa Indonesia, membuang stopword dan token ≤ 2 huruf) antara setiap kalimat bersitasi (≥ 3 kata isi) dengan gabungan chunk yang dirujuknya.
+- **Kebijakan & Tampilan:** Kalimat dengan rasio dukungan di bawah `CLAIM_SUPPORT_THRESHOLD` (`0,35`) dicatat ke `weak_claims` dan `claims_fully_supported` tanpa mengubah definisi `grounding_verified` M4 agar metrik historis tetap sebanding. Di chat, lencana audit menampilkan `Sumber valid, {n} kalimat perlu dicek` yang dapat dibuka untuk memeriksa daftar kalimat tersebut; skrip `scripts/run_agent_eval.py` ikut merekam `claims_fully_supported` dan `avg_claim_support_ratio`.
 
-### Stabilitas Integrasi Ujung-ke-Ujung (Bobot 30%)
-- **Batas Penanganan Error & Isolasi Sesi:** Seluruh pengecualian non-pembatalan ditangkap di batas `UiHandlers` agar antarmuka tidak pernah *crash*; state percakapan disimpan per sesi di `gr.State(UiSessionState)` tanpa state global.
-- **Uji Stabilitas (`scripts/probe_ui_stability.py`):** Menguji input aneh (kosong, spasi, karakter kontrol, melebihi batas, Unicode/emoji, payload XSS), upaya injeksi (SQL injection & prompt injection), **5 sesi paralel** (`asyncio.gather`) untuk memastikan isolasi state, serta siklus `rollback_last_run()` / `reset()` dan `FeedbackLogger`.
-- **Bukti Tangkapan Layar Otomatis (`scripts/capture_ui_evidence.py`):** Skrip Playwright untuk memverifikasi elemen kontrak (`ELEM_IDS`), memeriksa nol *page error*, dan mengambil screenshot desktop (`1440x900`) serta mobile (`390x844`).
+### Fitur Transparansi, UX & Indikator Status
+- **Header & Status Sistem (`src/ui/presenters/status.py`):** Satu pil status ringkas (`Sistem siap`, `Perlu perhatian`, atau `Mode pengembangan`) yang dapat diklik untuk membuka rincian model aktif, 51 bagian dari 16 dokumen, database operasional, 6 alat operasional, dan status kunci API, disertai tombol **Periksa ulang**.
+- **Sitasi Grounding Interaktif (`src/ui/presenters/sources.py`):** Tanda `[n]` di jawaban menyorot kartu sumber terkait di tab **Sumber**, lengkap dengan label jenis dokumen manusiawi (`Regulasi resmi`, `Pedoman nasional`, `Data referensi resmi`, `SOP simulasi tim`), nomor halaman bila tersedia, persentase kecocokan, kutipan terlipat, dan rincian teknis.
+- **Jejak Penalaran & Status Alat (`src/ui/presenters/trace.py`, `status.py`):** Accordion `<details>` berbahasa manusiawi (`Pertimbangan`, `Tindakan`, `Hasil`) dengan detail teknis terlipat, indikator status alat berwarna tanpa emoji, serta daftar alat tersedia beserta jumlah pemanggilan di sesi.
+- **Desain Interaksi Human-AI & Validasi (`src/ui/validation.py`, `handlers.py`, `feedback.py`):**
+  - 6 kartu contoh cepat pada beranda, tombol utama bergantian **Kirim** / **Hentikan**, **Ulangi jawaban**, **Percakapan baru**, persetujuan alat **Jalankan** / **Jangan jalankan**, tombol umpan balik *like/dislike* terhubung ke `FeedbackLogger` (`reports/ui_feedback.jsonl`), tema terang/gelap, dan tata letak responsif 1 kolom pada lebar ≤ 900 px (teruji hingga 390 px).
+  - Seluruh teks dinamis di-*escape* (`html.escape`) sebelum masuk HTML; footer Gradio dinonaktifkan (`footer_links=[]`) dan digantikan disclaimer transparansi data.
+
+### Stabilitas Integrasi Ujung-ke-Ujung
+- **Uji Stabilitas (`scripts/probe_ui_stability.py`):** Menguji input aneh, injeksi SQL/prompt/HTML, 5 sesi paralel (`asyncio.gather`), pembatalan di tengah stream, *rollback*/*reset*, dan pencatatan umpan balik (`reports/ui_stability_probe.json` untuk mode simulasi, `reports/ui_stability_live.json` untuk mode live).
+- **Bukti Tangkapan Layar Otomatis (`scripts/capture_ui_evidence.py`):** Skrip Playwright untuk mengambil 12 skenario tangkapan layar (`01_beranda.png` s.d. `12_sistem_belum_siap.png`), memverifikasi lebar responsif 390 px tanpa scroll horizontal, dan mencatat latensi ke `reports/ui_latency.json` (mode `--fake-backend` menulis ke `reports/ui_fake/`).
 
 ### Perintah Peluncuran & Pengujian Milestone 5
 ```bash
 # 1. Jalankan dashboard Gradio (backend asli, memerlukan .env GEMINI_API_KEY)
 uv run python app.py
 
-# 2. Jalankan dashboard dalam mode tiruan (pengembangan UI tanpa API key)
+# 2. Jalankan dashboard dalam mode simulasi (pengembangan UI tanpa API key)
 uv run python app.py --fake-backend
 
 # 3. Jalankan seluruh unit test & linter
 uv run ruff check . --output-format concise
 uv run pytest -q
 
-# 4. Jalankan uji stabilitas antarmuka (simpan laporan ke reports/ui_stability_probe.json)
+# 4. Jalankan uji stabilitas antarmuka (mode simulasi / mode live)
 uv run python scripts/probe_ui_stability.py
+uv run python scripts/probe_ui_stability.py --live
 
 # 5. Ambil bukti tangkapan layar otomatis dengan Playwright
 uv run python scripts/capture_ui_evidence.py --fake-backend
+uv run python scripts/capture_ui_evidence.py
 ```
 
+- Hasil live: lihat `reports/ui_latency.json` dan `reports/m4_agent_eval_summary.json`
 - Naskah video demo (≤ 3 menit): [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md)
 
 ---

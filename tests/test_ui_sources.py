@@ -32,7 +32,7 @@ def test_linkify_citations_html_and_plain_modes() -> None:
     assert "href='#nx-src-1'" in html_out
     assert "class='nx-cite'" in html_out
     assert ">[1]</a>" in html_out
-    assert "89.1%" in html_out
+    assert "(89%)" in html_out
     assert "[SOP-X | unknown_chunk]" in html_out
 
     plain_out = linkify_citations(answer, cited, as_html=False)
@@ -49,13 +49,38 @@ def test_render_audit_badge_variants_and_repair_semantics() -> None:
 
     verified_state = RunViewState(
         query="q",
-        audit=AuditView(grounding_verified=True, verified_citations_count=2, citation_repair=True),
+        audit=AuditView(
+            grounding_verified=True,
+            verified_citations_count=2,
+            claims_fully_supported=True,
+            citation_repair=True,
+        ),
     )
     verified_html = render_audit_badge(verified_state)
     assert "nx-audit-ok" in verified_html
-    assert "Terverifikasi" in verified_html
-    assert "2 sitasi" in verified_html
+    assert AUDIT_LABELS[True] in verified_html
     assert AUDIT_LABELS["repaired"] in verified_html
+
+    weak_state = RunViewState(
+        query="q",
+        audit=AuditView(
+            grounding_verified=True,
+            verified_citations_count=1,
+            claim_support_checked=1,
+            claims_fully_supported=False,
+            weak_claims=[
+                {
+                    "sentence": "Disimpan di freezer -18 C selama 6 bulan.",
+                    "support_ratio": 0.1,
+                    "source_id": "SOP-INVENTORY-FEFO-2026",
+                }
+            ],
+        ),
+    )
+    weak_html = render_audit_badge(weak_state)
+    assert "nx-audit-warn" in weak_html
+    assert "Sumber valid, 1 kalimat perlu dicek" in weak_html
+    assert "Disimpan di freezer -18 C selama 6 bulan." in weak_html
 
     warn_state = RunViewState(
         query="q",
@@ -66,21 +91,20 @@ def test_render_audit_badge_variants_and_repair_semantics() -> None:
         ),
     )
     warn_html = render_audit_badge(warn_state)
-    assert "nx-audit-warn" in warn_html
-    assert "Perlu dicek" in warn_html
-    assert "1 sitasi tak terverifikasi" in warn_html
-    assert "1 angka tak terdukung" in warn_html
+    assert "nx-audit-err" in warn_html
+    assert "Perlu dicek:" in warn_html
+    assert "1 sitasi tidak ditemukan" in warn_html
+    assert "1 angka belum cocok" in warn_html
 
     ops_state = RunViewState(
         query="q",
-        answer_replaced_reason="ood_refusal",
+        answer_replaced_reason="enforced_refusal",
         audit=AuditView(grounding_verified=None, tool_references=["expiry_warning_days"]),
     )
     ops_html = render_audit_badge(ops_state)
     assert "nx-audit-neutral" in ops_html
-    assert "1 kebijakan MCP" in ops_html
-    assert "Penolakan aman di luar domain" in ops_html
-    assert AUDIT_LABELS["repaired"] not in ops_html
+    assert AUDIT_LABELS[None] in ops_html
+    assert AUDIT_LABELS["repaired"] in ops_html
 
 
 def test_render_sources_panel_renders_zones_snippets_and_mcp_policies() -> None:
@@ -95,6 +119,8 @@ def test_render_sources_panel_renders_zones_snippets_and_mcp_policies() -> None:
                 source_id="SOP-INVENTORY-FEFO-2026",
                 chunk_id="SOP-INVENTORY-FEFO-2026_p001_c0000",
                 title="SOP Rotasi Inventaris FEFO",
+                document_type="team_authored_sop",
+                page_start=2,
                 category="sop",
                 similarity=0.8912,
                 decision="accept",
@@ -107,6 +133,7 @@ def test_render_sources_panel_renders_zones_snippets_and_mcp_policies() -> None:
                 source_id="PEDOMAN-GIZI-2014",
                 chunk_id="PEDOMAN-GIZI-2014_p002_c0001",
                 title="Pedoman Gizi Seimbang",
+                document_type="official_regulation",
                 category="pedoman",
                 similarity=0.848,
                 decision="abstain",
@@ -130,13 +157,18 @@ def test_render_sources_panel_renders_zones_snippets_and_mcp_policies() -> None:
     )
 
     panel = render_sources_panel(state)
-    assert "Sumber Disitasi" in panel
+    assert "1 sumber dikutip · 2 diambil" in panel
+    assert "Sumber dikutip" in panel
     assert "id='nx-src-1'" in panel
-    assert "89.1%" in panel
+    assert "Kecocokan 89%" in panel
     assert "width: 89.1%;" in panel
-    assert "nx-src-audit-ok" in panel
-    assert ">Accept<" in panel
+    assert "SOP simulasi tim · halaman 2" in panel
+    assert "Lihat kutipan" in panel
+    assert "Detail teknis" in panel
+    assert "0,891" in panel
     assert "Bahan dengan masa simpan terdekat keluar lebih dahulu." in panel
+    # Panel sumber tidak mengulang lencana audit yang sama
+    assert "nx-audit-ok" not in panel
 
     # Pastikan urutan kartu disitasi selalu mengikuti card.index
     unordered = RunViewState(
@@ -149,12 +181,13 @@ def test_render_sources_panel_renders_zones_snippets_and_mcp_policies() -> None:
     unordered_html = render_sources_panel(unordered)
     assert unordered_html.index("id='nx-src-1'") < unordered_html.index("id='nx-src-2'")
 
-    assert "Dokumen Terambil Lainnya" in panel
-    assert "84.8%" in panel
-    assert ">Abstain<" in panel
+    assert "Diambil tetapi tidak dikutip (1)" in panel
+    assert "Regulasi resmi" in panel
+    assert "Kecocokan 85%" in panel
+    assert "Kecocokan di batas ambang, dijawab hati-hati" in panel
 
-    assert "Rujukan Kebijakan Alat (MCP)" in panel
-    assert "expiry_warning_days" in panel
+    assert "Kebijakan operasional" in panel
+    assert "kebijakan simulasi tim" in panel
     assert "3 hari" in panel
     assert "Batas peringatan bahan mendekati kedaluwarsa." in panel
     assert "SOP-INVENTORY-FEFO-2026 §1" in panel
@@ -206,5 +239,5 @@ def test_sources_presenter_escapes_xss_payloads() -> None:
     assert "<img " not in panel
     assert "<svg " not in panel
     assert "&lt;script&gt;alert(&#x27;xss&#x27;)&lt;/script&gt;" in panel
-    assert "&lt;img src=x onerror=alert(1)&gt;" in panel
+    assert "&lt;svg onload=alert(1)&gt;" in panel
     assert "&lt;script&gt;bad_ref&lt;/script&gt;" in panel

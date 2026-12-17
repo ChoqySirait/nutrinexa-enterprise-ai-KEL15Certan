@@ -87,7 +87,14 @@ class AnswerDeltaPayload(TypedDict):
 
 class AnswerReplacedPayload(TypedDict):
     final_answer: str
-    reason: Literal["citation_repair", "verification_warning", "ood_refusal", "max_steps_synthesis"]
+    reason: Literal[
+        "citation_repair",
+        "verification_warning",
+        "enforced_refusal",
+        "step_limit",
+        "ood_refusal",
+        "max_steps_synthesis",
+    ]
 
 
 class ToolCallStartedPayload(TypedDict, total=False):
@@ -146,6 +153,7 @@ ELEM_IDS: dict[str, str] = {
     "run_summary": "nx-run-summary",
     "tools": "nx-tools",
     "settings": "nx-settings",
+    "theme_toggle": "nx-theme-toggle",
     "approval_toggle": "nx-approval-toggle",
     "trace_toggle": "nx-trace-toggle",
     "max_steps": "nx-max-steps",
@@ -228,6 +236,8 @@ class SourceCard:
     source_id: str
     chunk_id: str
     title: str
+    document_type: str = ""
+    page_start: int | None = None
     category: str = ""
     similarity: float | None = None
     decision: str = ""
@@ -240,6 +250,9 @@ class AuditView:
     verified_citations_count: int = 0
     unverified_refs: list[str] = field(default_factory=list)
     unsupported_numbers: list[str] = field(default_factory=list)
+    claim_support_checked: int = 0
+    weak_claims: list[dict[str, Any]] = field(default_factory=list)
+    claims_fully_supported: bool | None = None
     tool_references: list[str] = field(default_factory=list)
     citation_repair: bool = False
 
@@ -268,6 +281,7 @@ class RunViewState:
     self_corrections: int = 0
     error_message: str | None = None
     history_checkpoint: int = 0  # panjang riwayat percakapan sebelum run ini (untuk "Ulangi jawaban")
+    session_tool_counts: dict[str, int] = field(default_factory=dict)
 
     @property
     def display_answer(self) -> str:

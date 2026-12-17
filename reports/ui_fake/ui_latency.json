@@ -1,0 +1,34 @@
+{
+  "timestamp": "2026-12-17T01:09:41.573940+00:00",
+  "fake_backend": true,
+  "scenarios": [
+    {
+      "scenario": "rag_fefo",
+      "ttft_ms": null,
+      "total_ms": 729.04,
+      "steps": 0,
+      "tools": 0
+    },
+    {
+      "scenario": "multiturn_expiry",
+      "ttft_ms": 200.0,
+      "total_ms": 66.8,
+      "steps": 2,
+      "tools": 1
+    },
+    {
+      "scenario": "self_correction_typo",
+      "ttft_ms": null,
+      "total_ms": 71.69,
+      "steps": 2,
+      "tools": 1
+    },
+    {
+      "scenario": "safe_refusal_ood",
+      "ttft_ms": 0.0,
+      "total_ms": 109.93,
+      "steps": 1,
+      "tools": 0
+    }
+  ]
+}

@@ -42,7 +42,9 @@ from src.ui.runner import RunController
 from src.ui.texts import INPUT_ERRORS
 from src.ui.validation import normalize_query, validate_query
 
-DEFAULT_OUTPUT_PATH = PROJECT_ROOT / "reports" / "ui_stability_probe.json"
+DEFAULT_FAKE_OUTPUT_PATH = PROJECT_ROOT / "reports" / "ui_stability_probe.json"
+DEFAULT_LIVE_OUTPUT_PATH = PROJECT_ROOT / "reports" / "ui_stability_live.json"
+DEFAULT_OUTPUT_PATH = DEFAULT_FAKE_OUTPUT_PATH
 MAX_INPUT_CHARS = 2000
 
 
@@ -202,6 +204,44 @@ async def _probe_lifecycle_and_feedback(controller: RunController, health: Healt
     }
 
 
+async def _probe_stream_cancellation(live: bool) -> dict[str, Any]:
+    """Menguji aliran streaming beserta pembatalan di tengah stream tanpa merusak riwayat sesi."""
+    svc: AgentServiceProtocol = NutriNexaAgentService() if live else FakeAgentService(delay_s=0.06)
+    ctrl = RunController(svc, update_interval_ms=10, approval_timeout_s=5.0)
+    session = UiSessionState()
+    snapshots_seen = 0
+    first_snap = asyncio.Event()
+
+    async def _consume() -> None:
+        nonlocal snapshots_seen
+        async for _snap in ctrl.stream("Apa aturan prioritas FEFO di gudang NutriNexa?", session):
+            snapshots_seen += 1
+            first_snap.set()
+
+    task = asyncio.create_task(_consume())
+    await asyncio.wait_for(first_snap.wait(), timeout=5.0)
+    await asyncio.sleep(0.02)
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+    cancelled_ok = (
+        snapshots_seen >= 1
+        and session.last_run is not None
+        and session.last_run.status == "cancelled"
+        and session.conversation.history == []
+    )
+    return {
+        "probe_id": "S01_stream_and_cancel",
+        "passed": bool(cancelled_ok),
+        "snapshots_seen": snapshots_seen,
+        "final_status": session.last_run.status if session.last_run else None,
+        "history_preserved_empty": session.conversation.history == [],
+    }
+
+
 async def run_probe(*, live: bool, output_path: Path) -> int:
     service: AgentServiceProtocol = NutriNexaAgentService() if live else FakeAgentService(delay_s=0.005)
     service.warm_up()
@@ -213,8 +253,9 @@ async def run_probe(*, live: bool, output_path: Path) -> int:
     injection_results = await _probe_injections(controller)
     parallel_result = await _probe_parallel_sessions(controller)
     lifecycle_result = await _probe_lifecycle_and_feedback(controller, health)
+    stream_cancel_result = await _probe_stream_cancellation(live)
 
-    all_checks = [*weird_results, *injection_results, parallel_result, lifecycle_result]
+    all_checks = [*weird_results, *injection_results, parallel_result, lifecycle_result, stream_cancel_result]
     passed_count = sum(1 for item in all_checks if item["passed"])
     total_count = len(all_checks)
     all_passed = passed_count == total_count
@@ -239,6 +280,7 @@ async def run_probe(*, live: bool, output_path: Path) -> int:
         "injections": injection_results,
         "parallel_sessions": parallel_result,
         "lifecycle_and_feedback": lifecycle_result,
+        "stream_cancellation": stream_cancel_result,
     }
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -255,9 +297,12 @@ async def run_probe(*, live: bool, output_path: Path) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Uji stabilitas antarmuka NutriNexa M5.")
     parser.add_argument("--live", action="store_true", help="Gunakan NutriNexaAgentService asli (memerlukan API key).")
-    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_PATH, help="Lokasi berkas laporan JSON.")
+    parser.add_argument("--fake", action="store_true", help="Gunakan FakeAgentService (mode default).")
+    parser.add_argument("--output", type=Path, default=None, help="Lokasi berkas laporan JSON.")
     args = parser.parse_args(argv)
-    return asyncio.run(run_probe(live=args.live, output_path=args.output))
+    live = bool(args.live) and not bool(args.fake)
+    output_path = args.output or (DEFAULT_LIVE_OUTPUT_PATH if live else DEFAULT_FAKE_OUTPUT_PATH)
+    return asyncio.run(run_probe(live=live, output_path=output_path))
 
 
 if __name__ == "__main__":

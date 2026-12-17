@@ -1,0 +1,71 @@
+{
+  "timestamp": "2026-12-17T01:09:41.575117+00:00",
+  "url": "http://127.0.0.1:7861",
+  "fake_backend": true,
+  "mobile_scroll_width_px": 390,
+  "screenshots": [
+    {
+      "file": "01_beranda.png",
+      "label": "Beranda awal dengan kartu contoh dan status sistem"
+    },
+    {
+      "file": "02_streaming.png",
+      "label": "Tampilan aliran token jawaban"
+    },
+    {
+      "file": "03_jawaban_sumber.png",
+      "label": "Jawaban dengan sitasi terverifikasi dan panel sumber"
+    },
+    {
+      "file": "04_jejak_penalaran.png",
+      "label": "Panel jejak penalaran per langkah"
+    },
+    {
+      "file": "06_status_alat.png",
+      "label": "Panel status alat dan daftar alat tersedia"
+    },
+    {
+      "file": "09_multiturn.png",
+      "label": "Percakapan multi-giliran dalam satu sesi"
+    },
+    {
+      "file": "05_koreksi_diri.png",
+      "label": "Koreksi diri agen saat menangani ejaan keliru"
+    },
+    {
+      "file": "08_penolakan_aman.png",
+      "label": "Penolakan aman untuk pertanyaan di luar topik"
+    },
+    {
+      "file": "07_persetujuan.png",
+      "label": "Panel persetujuan sebelum menjalankan alat"
+    },
+    {
+      "file": "11_mode_gelap.png",
+      "label": "Tampilan mode gelap"
+    },
+    {
+      "file": "10_mobile_390.png",
+      "label": "Tata letak responsif satu kolom 390 px"
+    },
+    {
+      "file": "12_sistem_belum_siap.png",
+      "label": "Indikator dan banner saat sistem belum siap"
+    }
+  ],
+  "console_errors": [
+    "Failed to load resource: net::ERR_NAME_NOT_RESOLVED",
+    "Failed to load resource: net::ERR_NAME_NOT_RESOLVED",
+    "Failed to load resource: net::ERR_NAME_NOT_RESOLVED",
+    "Unable to preload CSS for https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap",
+    "Unable to preload CSS for https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&display=swap",
+    "Unable to preload CSS for https://fonts.googleapis.com/css2?family=Geist:wght@400;600&display=swap",
+    "Failed to load resource: net::ERR_NAME_NOT_RESOLVED",
+    "Unable to preload CSS for https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap",
+    "Failed to load resource: net::ERR_NAME_NOT_RESOLVED",
+    "Failed to load resource: net::ERR_NAME_NOT_RESOLVED",
+    "Unable to preload CSS for https://fonts.googleapis.com/css2?family=Geist:wght@400;600&display=swap",
+    "Unable to preload CSS for https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&display=swap"
+  ],
+  "page_errors": []
+}

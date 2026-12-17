@@ -65,6 +65,7 @@ from src.rag_knowledge_tool import (
     GuardAuditSummary,
     HallucinationGuard,
     RAGKnowledgeTool,
+    load_manifest_document_types,
 )
 
 __all__ = [
@@ -120,6 +121,7 @@ EventCallback = Callable[[AgentEvent], Any]
 def _build_structured_sources(
     steps: list[ThoughtStep],
     audit: GuardAuditSummary | None,
+    manifest_doc_types: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """
     Menyusun daftar sumber terstruktur dari seluruh langkah observasi RAG dan MCP:
@@ -129,6 +131,7 @@ def _build_structured_sources(
     """
     cited_chunks = audit.cited_chunk_ids if audit else set()
     cited_sources = audit.cited_source_ids if audit else set()
+    doc_types = manifest_doc_types if manifest_doc_types is not None else load_manifest_document_types()
 
     seen_chunks: set[str] = set()
     cited_list: list[dict[str, Any]] = []
@@ -156,12 +159,17 @@ def _build_structured_sources(
                 raw_text = str(item.get("text") or "").strip()
                 snippet = raw_text[:240] + "..." if len(raw_text) > 240 else raw_text
                 is_cited = (chunk_id in cited_chunks) or (not cited_chunks and source_id in cited_sources)
+                raw_page = item.get("page_start")
+                page_start = int(raw_page) if isinstance(raw_page, (int, float)) else None
+                doc_type = str(item.get("document_type") or doc_types.get(source_id, "") or "")
 
                 entry: dict[str, Any] = {
                     "index": 0,
                     "source_id": source_id,
                     "chunk_id": chunk_id,
                     "title": str(item.get("source_title") or source_id),
+                    "document_type": doc_type,
+                    "page_start": page_start,
                     "category": str(item.get("category") or ""),
                     "similarity": item.get("similarity"),
                     "decision": decision,
@@ -205,11 +213,18 @@ def _build_grounding_audit_dict(
     else:
         grounding_verified = audit.grounding_verified
 
+    ratios = list(audit.claim_support_ratios) if audit else []
+    avg_ratio = round(sum(ratios) / len(ratios), 4) if ratios else None
+
     return {
         "grounding_verified": grounding_verified,
         "verified_citations_count": verified_count,
         "unverified_refs": list(audit.unverified_refs) if audit else [],
         "unsupported_numbers": list(audit.unsupported_numbers) if audit else [],
+        "claim_support_checked": audit.claim_support_checked if audit else 0,
+        "weak_claims": list(audit.weak_claims) if audit else [],
+        "claims_fully_supported": audit.claims_fully_supported if audit else None,
+        "avg_claim_support_ratio": avg_ratio,
         "tool_references": sorted(audit.cited_tool_references) if audit else [],
         "citation_repair": result.metadata.get("citation_repairs_count", 0) > 0,
     }
@@ -377,6 +392,9 @@ class NutriNexaAgentService:
         on_step_start: Callable[[int], Any] | None = None,
         on_tool_start: Callable[..., Any] | None = None,
         on_tool_finish: Callable[..., Any] | None = None,
+        on_thought_delta: Callable[[int, str], Any] | None = None,
+        on_answer_delta: Callable[[str], Any] | None = None,
+        on_answer_replaced: Callable[[str, str], Any] | None = None,
         tool_approval_hook: Callable[[str, str, str, dict[str, Any]], Awaitable[bool]] | None = None,
     ) -> NutriNexaReActAgent:
         """Merakit instance `NutriNexaReActAgent` terhubung penuh ke MCP, RAG, dan HallucinationGuard."""
@@ -408,6 +426,9 @@ class NutriNexaAgentService:
             on_step_start=on_step_start,
             on_tool_start=on_tool_start,
             on_tool_finish=on_tool_finish,
+            on_thought_delta=on_thought_delta,
+            on_answer_delta=on_answer_delta,
+            on_answer_replaced=on_answer_replaced,
             tool_approval_hook=tool_approval_hook,
             post_observation_hook=active_guard.post_observation_hook,
             post_answer_hook=active_guard.post_answer_hook,
@@ -443,10 +464,8 @@ class NutriNexaAgentService:
     ) -> AgentRunResult:
         """
         Menjalankan satu siklus kueri pengguna secara aman dengan dukungan sesi multi-turn,
-        persetujuan alat opsional, dan hook event `on_event`. Audit dan sumber terstruktur
-        dikembalikan per run pada `result.metadata["grounding_audit"]` dan `result.metadata["sources"]`.
+        streaming token opsional, persetujuan alat opsional, dan hook event `on_event`.
         """
-        _ = stream  # Streaming token bertahap ditambahkan pada tahap berikutnya.
         await self._emit_event(
             on_event,
             "run_started",
@@ -479,6 +498,10 @@ class NutriNexaAgentService:
                                 "verified_citations_count": 0,
                                 "unverified_refs": [],
                                 "unsupported_numbers": [],
+                                "claim_support_checked": 0,
+                                "weak_claims": [],
+                                "claims_fully_supported": None,
+                                "avg_claim_support_ratio": None,
                                 "tool_references": [],
                                 "citation_repair": False,
                             },
@@ -503,6 +526,7 @@ class NutriNexaAgentService:
                 strict_ood_refusal=self.guard.strict_ood_refusal,
                 flag_unverified_citations=self.guard.flag_unverified_citations,
                 verify_numeric_claims=self.guard.verify_numeric_claims,
+                verify_claim_support=self.guard.verify_claim_support,
             )
 
             loop = asyncio.get_running_loop()
@@ -600,6 +624,27 @@ class NutriNexaAgentService:
                     },
                 )
 
+            async def _on_thought_delta(step_number: int, text: str) -> None:
+                await self._emit_event(
+                    on_event,
+                    "thought_delta",
+                    {"step_number": step_number, "text": text},
+                )
+
+            async def _on_answer_delta(text: str) -> None:
+                await self._emit_event(
+                    on_event,
+                    "answer_delta",
+                    {"text": text},
+                )
+
+            async def _on_answer_replaced(final_answer: str, reason: str) -> None:
+                await self._emit_event(
+                    on_event,
+                    "answer_replaced",
+                    {"final_answer": final_answer, "reason": reason},
+                )
+
             tool_approval_hook = None
             if approval_handler is not None:
 
@@ -629,10 +674,13 @@ class NutriNexaAgentService:
                 on_step_start=_on_step_start if on_event is not None else None,
                 on_tool_start=_on_tool_start if on_event is not None else None,
                 on_tool_finish=_on_tool_finish if on_event is not None else None,
+                on_thought_delta=_on_thought_delta if (stream and on_event is not None) else None,
+                on_answer_delta=_on_answer_delta if (stream and on_event is not None) else None,
+                on_answer_replaced=_on_answer_replaced if (stream and on_event is not None) else None,
                 tool_approval_hook=tool_approval_hook,
             )
             history = list(session.history) if session is not None else None
-            result = await agent.arun(query, conversation_history=history)
+            result = await agent.arun(query, conversation_history=history, stream=stream)
 
             if pending_tasks:
                 await asyncio.gather(*list(pending_tasks), return_exceptions=True)
@@ -692,6 +740,10 @@ class NutriNexaAgentService:
                         "verified_citations_count": 0,
                         "unverified_refs": [],
                         "unsupported_numbers": [],
+                        "claim_support_checked": 0,
+                        "weak_claims": [],
+                        "claims_fully_supported": None,
+                        "avg_claim_support_ratio": None,
                         "tool_references": [],
                         "citation_repair": False,
                     },

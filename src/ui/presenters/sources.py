@@ -11,7 +11,8 @@ import re
 from typing import Any
 
 from src.ui.contracts import AuditView, RunViewState, SourceCard
-from src.ui.texts import AUDIT_LABELS, EMPTY_STATES
+from src.ui.formatting import format_percent, format_score
+from src.ui.texts import EMPTY_STATES, document_type_label
 
 __all__ = ["CITATION_TAG_PATTERN", "CSS", "linkify_citations", "render_audit_badge", "render_sources_panel"]
 
@@ -38,10 +39,10 @@ CSS = """
 
 .nx-audit {
   display: inline-block;
-  margin-top: 4px;
+  margin-top: 6px;
   padding: 3px 10px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   background: var(--nx-primary-soft);
   color: var(--nx-primary);
@@ -51,7 +52,7 @@ CSS = """
 .nx-audit-ok {
   background: var(--nx-primary-soft);
   color: var(--nx-primary);
-  border-color: var(--nx-primary);
+  border-color: rgba(16, 163, 127, 0.35);
 }
 
 .nx-audit-warn {
@@ -60,34 +61,67 @@ CSS = """
   border-color: var(--nx-amber-border);
 }
 
+.nx-audit-err {
+  background: var(--nx-danger-soft);
+  color: var(--nx-danger-text);
+  border-color: rgba(220, 76, 78, 0.35);
+}
+
 .nx-audit-neutral {
   background: var(--nx-surface-muted);
   color: var(--nx-muted);
   border-color: var(--nx-border);
 }
 
-.nx-src-audit-box {
+details.nx-audit-details {
+  display: block;
+  margin-top: 6px;
+}
+
+details.nx-audit-details > summary.nx-audit {
+  cursor: pointer;
+  list-style: none;
+  margin-top: 0;
+}
+
+details.nx-audit-details > summary.nx-audit::-webkit-details-marker {
+  display: none;
+}
+
+.nx-weak-claims {
+  margin: 6px 0 0 0;
+  padding: 8px 12px 8px 24px;
+  border-radius: 8px;
+  border: 1px solid var(--nx-amber-border);
+  background: var(--nx-amber-bg);
+  color: var(--nx-text);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.nx-weak-claims li + li {
+  margin-top: 4px;
+}
+
+.nx-src-summary {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--nx-muted);
   background: var(--nx-surface-muted);
   border: 1px solid var(--nx-border);
-  border-radius: 10px;
-  padding: 9px 11px;
+  border-radius: 8px;
+  padding: 7px 10px;
   margin-bottom: 10px;
 }
 
-.nx-src-audit-ok {
-  background: var(--nx-primary-soft);
-  border-color: var(--nx-primary);
-}
-
-.nx-src-audit-warn {
-  background: var(--nx-amber-bg);
-  border-color: var(--nx-amber-border);
-}
-
-.nx-src-audit-detail {
-  margin-top: 6px;
-  font-size: 11.5px;
-  color: var(--nx-muted);
+.nx-src-warn-box {
+  background: var(--nx-danger-soft);
+  border: 1px solid rgba(220, 76, 78, 0.35);
+  color: var(--nx-danger-text);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  font-size: 12px;
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
@@ -120,14 +154,12 @@ CSS = """
   font-size: 12px;
   font-weight: 600;
   color: var(--nx-muted);
-  margin: 10px 0 6px 0;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
+  margin: 12px 0 6px 0;
 }
 
 .nx-src-card {
   scroll-margin-top: 12px;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
 }
 
 .nx-src-card .nx-card-head {
@@ -142,8 +174,7 @@ CSS = """
 }
 
 .nx-src-card .nx-card-meta,
-.nx-src-card .nx-code-inline,
-.nx-src-audit-box .nx-code-inline {
+.nx-src-card .nx-code-inline {
   overflow-wrap: anywhere;
   word-break: break-word;
 }
@@ -151,19 +182,10 @@ CSS = """
 .nx-src-card:target {
   border-color: var(--nx-primary);
   background: var(--nx-primary-soft);
-  box-shadow: 0 0 0 2px var(--nx-primary-soft);
 }
 
 .nx-src-card-secondary {
-  opacity: 0.92;
-}
-
-.nx-src-badges {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-  flex-shrink: 0;
+  opacity: 0.94;
 }
 
 .nx-src-index {
@@ -173,12 +195,34 @@ CSS = """
   background: var(--nx-primary-soft);
   color: var(--nx-primary);
   font-weight: 600;
-  font-size: 11.5px;
-  margin-right: 4px;
+  font-size: 12px;
+  margin-right: 5px;
+}
+
+.nx-src-abstain-note {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--nx-amber-text);
+}
+
+.nx-src-details {
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.nx-src-details > summary {
+  cursor: pointer;
+  color: var(--nx-muted);
+  font-weight: 500;
+  user-select: none;
+}
+
+.nx-src-details > summary:hover {
+  color: var(--nx-text);
 }
 
 .nx-src-snippet {
-  margin: 7px 0 0 0;
+  margin: 6px 0 0 0;
   padding: 6px 9px;
   border-left: 3px solid var(--nx-primary);
   background: var(--nx-surface-muted);
@@ -188,15 +232,34 @@ CSS = """
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
+
+.nx-src-collapsible {
+  margin-top: 10px;
+}
+
+.nx-src-collapsible > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--nx-muted);
+  margin-bottom: 6px;
+  user-select: none;
+}
+
+.nx-src-tech-body {
+  margin-top: 5px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--nx-surface-muted);
+  border: 1px solid var(--nx-border);
+  font-size: 12px;
+  color: var(--nx-muted);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
 """
 
 CITATION_TAG_PATTERN = re.compile(r"\[\s*([A-Z0-9][A-Z0-9_-]*)\s*\|\s*([A-Za-z0-9_.:-]+)(?:\s*\|[^\]]*)?\]")
-
-_DECISION_BADGE_MAP: dict[str, tuple[str, str]] = {
-    "accept": ("nx-badge nx-badge-ok", "Accept"),
-    "abstain": ("nx-badge nx-badge-wait", "Abstain"),
-    "reject": ("nx-badge nx-badge-err", "Reject"),
-}
 
 
 def linkify_citations(answer: str, cited: list[SourceCard], *, as_html: bool = True) -> str:
@@ -216,8 +279,8 @@ def linkify_citations(answer: str, cited: list[SourceCard], *, as_html: bool = T
             return match.group(0)
         if not as_html:
             return f"[{card.index}]"
-        sim = f" ({card.similarity * 100:.1f}%)" if card.similarity is not None else ""
-        tooltip = f"[{card.index}] {card.title}{sim} — {card.source_id}"
+        sim = f" ({format_percent(card.similarity)})" if card.similarity is not None else ""
+        tooltip = f"[{card.index}] {card.title}{sim} · {card.source_id}"
         return (
             f"<a href='#nx-src-{card.index}' class='nx-cite' "
             f"title='{html.escape(tooltip, quote=True)}'>[{card.index}]</a>"
@@ -226,77 +289,58 @@ def linkify_citations(answer: str, cited: list[SourceCard], *, as_html: bool = T
     return CITATION_TAG_PATTERN.sub(_replace, answer)
 
 
-def _format_audit_text(audit: AuditView, replaced_reason: str | None) -> tuple[str, str]:
+def _failure_reason(audit: AuditView) -> str:
+    if audit.unverified_refs and audit.unsupported_numbers:
+        return (
+            f"{len(audit.unverified_refs)} sitasi tidak ditemukan "
+            f"dan {len(audit.unsupported_numbers)} angka belum cocok"
+        )
+    if audit.unverified_refs:
+        return f"{len(audit.unverified_refs)} sitasi tidak ditemukan di dokumen"
+    if audit.unsupported_numbers:
+        return f"{len(audit.unsupported_numbers)} angka tidak cocok dengan kutipan"
+    return "klaim dokumen perlu sitasi terverifikasi"
+
+
+def _format_audit_badge_parts(audit: AuditView, replaced_reason: str | None) -> tuple[str, str]:
+    suffix = " · diperbaiki setelah verifikasi" if (audit.citation_repair or replaced_reason) else ""
     if audit.grounding_verified is True:
-        variant_cls = "nx-audit nx-audit-ok"
-        parts = [f"✓ {AUDIT_LABELS[True].format(count=audit.verified_citations_count)}"]
-    elif audit.grounding_verified is False:
-        variant_cls = "nx-audit nx-audit-warn"
-        parts = [f"⚠ {AUDIT_LABELS[False]}"]
-        if audit.unverified_refs:
-            parts.append(f"{len(audit.unverified_refs)} sitasi tak terverifikasi")
-        if audit.unsupported_numbers:
-            parts.append(f"{len(audit.unsupported_numbers)} angka tak terdukung")
-    else:
-        variant_cls = "nx-audit nx-audit-neutral"
-        parts = [AUDIT_LABELS[None]]
-        if audit.tool_references:
-            parts.append(f"{len(audit.tool_references)} kebijakan MCP")
-
-    if audit.citation_repair or replaced_reason == "citation_repair":
-        parts.append(AUDIT_LABELS["repaired"])
-    elif replaced_reason == "ood_refusal":
-        parts.append("Penolakan aman di luar domain")
-    elif replaced_reason == "verification_warning" and audit.grounding_verified is not False:
-        parts.append("Peringatan verifikasi")
-
-    return variant_cls, " · ".join(parts)
+        if audit.weak_claims:
+            n = len(audit.weak_claims)
+            return "nx-audit nx-audit-warn", f"Sumber valid, {n} kalimat perlu dicek{suffix}"
+        return "nx-audit nx-audit-ok", f"Sumber terverifikasi{suffix}"
+    if audit.grounding_verified is False:
+        reason = _failure_reason(audit)
+        return "nx-audit nx-audit-err", f"Perlu dicek: {reason}{suffix}"
+    return "nx-audit nx-audit-neutral", f"Berdasarkan data operasional{suffix}"
 
 
 def render_audit_badge(state: RunViewState | None) -> str:
     """Lencana hasil verifikasi grounding di bawah jawaban (kosong bila audit belum selesai)."""
     if state is None or state.audit is None:
         return ""
-    variant_cls, text = _format_audit_text(state.audit, state.answer_replaced_reason)
+    audit = state.audit
+    variant_cls, text = _format_audit_badge_parts(audit, state.answer_replaced_reason)
+    if audit.grounding_verified is True and audit.weak_claims:
+        items: list[str] = []
+        for claim in audit.weak_claims:
+            sentence = html.escape(str(claim.get("sentence") or ""))
+            ratio_raw = claim.get("support_ratio")
+            ratio_str = format_percent(float(ratio_raw)) if isinstance(ratio_raw, int | float) else "-"
+            source_id = html.escape(str(claim.get("source_id") or ""))
+            src_part = f" ({source_id}, kecocokan kata {ratio_str})" if source_id else f" (kecocokan kata {ratio_str})"
+            items.append(f"<li>{sentence}<span class='nx-card-meta'>{src_part}</span></li>")
+        return (
+            "<details class='nx-audit-details'>"
+            f"<summary class='{variant_cls}'>{html.escape(text)}</summary>"
+            f"<ul class='nx-weak-claims'>{''.join(items)}</ul>"
+            "</details>"
+        )
     return f"<span class='{variant_cls}'>{html.escape(text)}</span>"
 
 
-def _render_audit_summary_box(state: RunViewState) -> str:
-    audit = state.audit
-    if audit is None:
-        return ""
-
-    badge_html = render_audit_badge(state)
-    details: list[str] = []
-    if audit.unverified_refs:
-        refs = ", ".join(html.escape(ref) for ref in audit.unverified_refs)
-        details.append(f"<div><b>Sitasi perlu dicek:</b> <span class='nx-code-inline'>{refs}</span></div>")
-    if audit.unsupported_numbers:
-        nums = ", ".join(html.escape(str(num)) for num in audit.unsupported_numbers)
-        details.append(f"<div><b>Angka tidak ditemukan di chunk:</b> <span class='nx-code-inline'>{nums}</span></div>")
-    if audit.tool_references:
-        pols = ", ".join(html.escape(ref) for ref in audit.tool_references)
-        details.append(f"<div><b>Kebijakan dirujuk:</b> {pols}</div>")
-
-    detail_html = f"<div class='nx-src-audit-detail'>{''.join(details)}</div>" if details else ""
-    box_cls = "nx-src-audit-box"
-    if audit.grounding_verified is True:
-        box_cls = "nx-src-audit-box nx-src-audit-ok"
-    elif audit.grounding_verified is False:
-        box_cls = "nx-src-audit-box nx-src-audit-warn"
-    return f"<div class='{box_cls}'>{badge_html}{detail_html}</div>"
-
-
-def _render_zone_badge(decision: str) -> str:
-    norm = decision.strip().lower()
-    if not norm:
-        return ""
-    cls, label = _DECISION_BADGE_MAP.get(norm, ("nx-badge", decision.strip()))
-    return f"<span class='{cls}'>{html.escape(label)}</span>"
-
-
 def _render_source_card(card: SourceCard, *, anchor: bool) -> str:
-    sim_label = f"{card.similarity * 100:.1f}%" if card.similarity is not None else "Tersedia"
+    sim_label = f"Kecocokan {format_percent(card.similarity)}" if card.similarity is not None else "Tersedia"
     norm_dec = card.decision.strip().lower()
     meter_html = ""
     if card.similarity is not None:
@@ -311,54 +355,87 @@ def _render_source_card(card: SourceCard, *, anchor: bool) -> str:
             f"<div class='nx-src-meter-fill{fill_mod}' style='width: {pct:.1f}%;'></div>"
             "</div>"
         )
+
     id_attr = f" id='nx-src-{int(card.index)}' tabindex='-1'" if anchor else ""
     card_cls = "nx-card nx-src-card" if anchor else "nx-card nx-src-card nx-src-card-secondary"
     sim_cls = "nx-badge nx-badge-ok" if norm_dec == "accept" else "nx-badge"
-    zone_badge = _render_zone_badge(card.decision)
-    cat_part = f" · {html.escape(card.category)}" if card.category else ""
     index_prefix = f"<span class='nx-src-index'>[{int(card.index)}]</span>" if anchor else ""
+
+    doc_label = document_type_label(card.document_type, fallback="Dokumen")
+    meta_line = html.escape(doc_label)
+    if card.page_start is not None:
+        meta_line += f" · halaman {int(card.page_start)}"
+
+    abstain_note = (
+        "<div class='nx-src-abstain-note'>Kecocokan di batas ambang, dijawab hati-hati.</div>"
+        if norm_dec == "abstain"
+        else ""
+    )
+
     snippet_part = (
+        "<details class='nx-src-details'>"
+        "<summary>Lihat kutipan</summary>"
         f"<blockquote class='nx-src-snippet'>{html.escape(card.text_snippet)}</blockquote>"
+        "</details>"
         if card.text_snippet
         else ""
     )
+
+    score_str = format_score(card.similarity) if card.similarity is not None else "-"
+    zone_str = html.escape(card.decision or "-")
+    tech_part = (
+        "<details class='nx-src-details'>"
+        "<summary>Detail teknis</summary>"
+        "<div class='nx-src-tech-body'>"
+        f"<div>Dokumen: <span class='nx-code-inline'>{html.escape(card.source_id)}</span></div>"
+        f"<div>Bagian: <span class='nx-code-inline'>{html.escape(card.chunk_id)}</span></div>"
+        f"<div>Skor: {html.escape(score_str)} · Zona: {zone_str}</div>"
+        "</div>"
+        "</details>"
+    )
+
     return (
         f"<div{id_attr} class='{card_cls}'>"
         f"<div class='nx-card-head'>"
         f"<span class='nx-card-title'>{index_prefix}{html.escape(card.title)}</span>"
-        f"<span class='nx-src-badges'>{zone_badge}<span class='{sim_cls}'>{html.escape(sim_label)}</span></span>"
+        f"<span class='{sim_cls}'>{html.escape(sim_label)}</span>"
         f"</div>"
         f"{meter_html}"
-        f"<div class='nx-card-meta'>"
-        f"<span class='nx-code-inline'>{html.escape(card.source_id)} | {html.escape(card.chunk_id)}</span>"
-        f"{cat_part}"
-        f"</div>"
+        f"<div class='nx-card-meta'>{meta_line}</div>"
+        f"{abstain_note}"
         f"{snippet_part}"
+        f"{tech_part}"
         f"</div>"
     )
 
 
 def _render_policy_card(ref: dict[str, Any]) -> str:
-    key = html.escape(str(ref.get("policy_key") or "policy"))
+    key = html.escape(str(ref.get("policy_key") or "kebijakan"))
     raw_val = ref.get("value")
     val = html.escape(str(raw_val if raw_val is not None else "-"))
     unit = html.escape(str(ref.get("unit") or ""))
     val_badge = f"{val} {unit}".strip()
-    src_ref = html.escape(str(ref.get("source_ref") or "-"))
+    raw_src_ref = str(ref.get("source_ref") or "-")
+    src_ref = html.escape(raw_src_ref)
+    is_sim = raw_src_ref.upper().startswith("SOP-")
+    origin_note = "kebijakan simulasi tim" if is_sim else "kebijakan operasional"
     desc = str(ref.get("description") or "").strip()
     desc_part = f"<p class='nx-src-snippet'>{html.escape(desc)}</p>" if desc else ""
     return (
         "<div class='nx-card nx-src-card nx-src-policy-card'>"
-        f"<div class='nx-card-head'><span class='nx-card-title'><span class='nx-code-inline'>{key}</span></span>"
+        f"<div class='nx-card-head'><span class='nx-card-title'>{html.escape(origin_note)}</span>"
         f"<span class='nx-badge'>{val_badge}</span></div>"
         f"<div class='nx-card-meta'>Rujukan: {src_ref}</div>"
         f"{desc_part}"
+        "<details class='nx-src-details'><summary>Detail teknis</summary>"
+        f"<div class='nx-src-tech-body'>Kunci kebijakan: <span class='nx-code-inline'>{key}</span></div>"
+        "</details>"
         "</div>"
     )
 
 
 def render_sources_panel(state: RunViewState | None) -> str:
-    """HTML panel sumber: audit sitasi, kartu sitasi bernomor, dokumen terambil, dan rujukan kebijakan MCP."""
+    """HTML panel sumber: ringkasan sitasi, kartu sumber, dokumen terambil, dan kebijakan operasional."""
     has_audit_warnings = bool(
         state is not None
         and state.audit is not None
@@ -368,20 +445,42 @@ def render_sources_panel(state: RunViewState | None) -> str:
         return f"<div class='nx-panel-empty'>{html.escape(EMPTY_STATES['sources'])}</div>"
 
     parts: list[str] = []
-    if state.audit is not None:
-        parts.append(_render_audit_summary_box(state))
+    total_docs = len(state.cited) + len(state.retrieved_only)
+    if total_docs > 0:
+        parts.append(
+            f"<div class='nx-src-summary'>{len(state.cited)} sumber dikutip · {total_docs} diambil</div>"
+        )
+    elif state.tool_references:
+        parts.append(
+            f"<div class='nx-src-summary'>{len(state.tool_references)} kebijakan operasional dirujuk</div>"
+        )
+
+    if has_audit_warnings and state.audit is not None:
+        warn_lines: list[str] = []
+        if state.audit.unverified_refs:
+            refs = ", ".join(html.escape(ref) for ref in state.audit.unverified_refs)
+            warn_lines.append(f"<div>Sitasi tidak ditemukan di dokumen: <span class='nx-code-inline'>{refs}</span></div>")
+        if state.audit.unsupported_numbers:
+            nums = ", ".join(html.escape(str(num)) for num in state.audit.unsupported_numbers)
+            warn_lines.append(f"<div>Angka tidak cocok dengan kutipan: <span class='nx-code-inline'>{nums}</span></div>")
+        parts.append(f"<div class='nx-src-warn-box'>{''.join(warn_lines)}</div>")
 
     if state.cited:
-        parts.append("<div class='nx-src-section'>Sumber Disitasi</div>")
+        parts.append("<div class='nx-src-section'>Sumber dikutip</div>")
         ordered_cited = sorted(state.cited, key=lambda card: card.index)
         parts.extend(_render_source_card(card, anchor=True) for card in ordered_cited)
 
     if state.retrieved_only:
-        parts.append("<div class='nx-src-section'>Dokumen Terambil Lainnya</div>")
-        parts.extend(_render_source_card(card, anchor=False) for card in state.retrieved_only)
+        cards_html = "".join(_render_source_card(card, anchor=False) for card in state.retrieved_only)
+        parts.append(
+            "<details class='nx-src-collapsible'>"
+            f"<summary>Diambil tetapi tidak dikutip ({len(state.retrieved_only)})</summary>"
+            f"{cards_html}"
+            "</details>"
+        )
 
     if state.tool_references:
-        parts.append("<div class='nx-src-section'>Rujukan Kebijakan Alat (MCP)</div>")
+        parts.append("<div class='nx-src-section'>Kebijakan operasional</div>")
         parts.extend(_render_policy_card(ref) for ref in state.tool_references)
 
     return "".join(parts)

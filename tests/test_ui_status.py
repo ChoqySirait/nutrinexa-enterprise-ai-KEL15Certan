@@ -9,7 +9,13 @@ from src.ui.presenters.status import (
     render_health_chips,
     render_tool_table,
 )
-from src.ui.texts import EMPTY_STATES, FAKE_BACKEND_BANNER, TOOL_STATUS_LABELS
+from src.ui.texts import (
+    EMPTY_STATES,
+    ERROR_MESSAGES,
+    FAKE_BACKEND_BANNER,
+    TOOL_LABELS,
+    TOOL_STATUS_LABELS,
+)
 
 
 def _make_health(
@@ -46,28 +52,30 @@ def test_render_health_chips_variants_and_xss_escape() -> None:
 
     live_html = render_health_chips(_make_health(ready=True, api_key_present=True))
     assert "nx-dot-live" in live_html
+    assert "Sistem siap" in live_html
     assert "gemini-2.5-flash" in live_html
-    assert "51 chunk" in live_html
-    assert "SQLite OK" in live_html
-    assert "MCP: 2 alat" in live_html
-    assert "API Key OK" in live_html
+    assert "51 bagian dari 16 dokumen" in live_html
+    assert "2 alat" in live_html
 
-    warn_html = render_health_chips(_make_health(ready=True, fake_backend=True))
-    assert "nx-dot-warn" in warn_html
+    dev_html = render_health_chips(_make_health(ready=True, fake_backend=True))
+    assert "nx-dot-dev" in dev_html
+    assert "Mode pengembangan" in dev_html
 
-    err_html = render_health_chips(
+    warn_html = render_health_chips(
         _make_health(
             ready=False,
             ops_db_ready=False,
             api_key_present=False,
             model_selected="<script>alert(1)</script>",
+            issues=["Database belum siap"],
         )
     )
-    assert "nx-dot-err" in err_html
-    assert "SQLite belum siap" in err_html
-    assert "API Key belum ada" in err_html
-    assert "<script>" not in err_html
-    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in err_html
+    assert "nx-dot-warn" in warn_html
+    assert "Perlu perhatian" in warn_html
+    assert "Belum siap" in warn_html
+    assert "Belum terpasang" in warn_html
+    assert "<script>" not in warn_html
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in warn_html
 
 
 def test_render_health_banner_variants() -> None:
@@ -76,8 +84,9 @@ def test_render_health_banner_variants() -> None:
 
     fake_html = render_health_banner(_make_health(fake_backend=True, issues=["ChromaDB kosong"]))
     assert FAKE_BACKEND_BANNER in fake_html
+    assert "nx-banner-dev" in fake_html
     assert "ChromaDB kosong" in fake_html
-    assert fake_html.count("class='nx-banner'") == 2
+    assert fake_html.count("nx-banner") >= 2
 
     xss_html = render_health_banner(_make_health(issues=["<img src=x onerror=alert(1)>"]))
     assert "<img " not in xss_html
@@ -91,12 +100,15 @@ def test_render_tool_table_empty_statuses_and_registered_tools() -> None:
     health = _make_health(mcp_tool_names=["check_inventory_stock", "optimize_daily_menu"])
     only_registered = render_tool_table(RunViewState(query="halo"), health)
     assert EMPTY_STATES["tools"] in only_registered
-    assert "Alat MCP Terdaftar" in only_registered
-    assert "check_inventory_stock" in only_registered
-    assert "optimize_daily_menu" in only_registered
+    assert "Alat tersedia" in only_registered
+    assert TOOL_LABELS["check_inventory_stock"] in only_registered
+    assert TOOL_LABELS["optimize_daily_menu"] in only_registered
+    assert TOOL_LABELS["retrieve_knowledge_base"] in only_registered
+    assert "Belum dipanggil" in only_registered
 
     state = RunViewState(
         query="cek",
+        session_tool_counts={"check_inventory_stock": 2},
         tool_calls=[
             ToolCallView(
                 call_id="c1",
@@ -107,7 +119,7 @@ def test_render_tool_table_empty_statuses_and_registered_tools() -> None:
             ),
             ToolCallView(
                 call_id="c2",
-                tool_name="rag_search_knowledge",
+                tool_name="retrieve_knowledge_base",
                 source="rag",
                 status="awaiting_approval",
             ),
@@ -116,21 +128,21 @@ def test_render_tool_table_empty_statuses_and_registered_tools() -> None:
                 tool_name="<bad_tool>",
                 source="mcp",
                 status="terminal",
-                error_code="NOT_FOUND",
+                error_code="TRANSACTION_NOT_FOUND",
                 latency_ms=11.0,
             ),
         ],
     )
     table_html = render_tool_table(state, health)
-    assert "Panggilan Alat Run Terakhir" in table_html
+    assert "Run terakhir" in table_html
     assert TOOL_STATUS_LABELS["ok"] in table_html
     assert TOOL_STATUS_LABELS["awaiting_approval"] in table_html
     assert TOOL_STATUS_LABELS["terminal"] in table_html
-    assert "nx-badge-ok" in table_html
-    assert "nx-badge-wait" in table_html
-    assert "nx-badge-err" in table_html
-    assert "42 ms" in table_html
-    assert "NOT_FOUND" in table_html
+    assert "Server MCP" in table_html
+    assert "Basis pengetahuan" in table_html
+    assert "0,04 detik" in table_html
+    assert ERROR_MESSAGES["TRANSACTION_NOT_FOUND"] in table_html
+    assert "Dipanggil 2 kali" in table_html
     assert "<bad_tool>" not in table_html
     assert "&lt;bad_tool&gt;" in table_html
     assert ".nx-status-chip" in CSS

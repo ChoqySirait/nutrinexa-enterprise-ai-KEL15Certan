@@ -31,6 +31,9 @@ DEFAULT_MANIFEST_PATH = PROJECT_ROOT / "data" / "knowledge_base" / "manifest.jso
 # Ambang batas Three-Way Decision hasil kalibrasi T03 (reports/benchmark_summary.json):
 DEFAULT_REJECT_THRESHOLD = 0.84
 DEFAULT_ABSTAIN_UPPER_THRESHOLD = 0.855
+# Ambang minimal proporsi kata isi kalimat yang harus terkonfirmasi di chunk terujuk;
+# cukup toleran bagi parafrasa wajar namun menangkap klaim tambahan di luar sumber.
+CLAIM_SUPPORT_THRESHOLD = 0.35
 
 # Pola tag sitasi: [SOURCE_ID | CHUNK_ID] atau [SOURCE_ID | CHUNK_ID | Bag: ... | Hal: ...]
 _CITATION_TAG_PATTERN = re.compile(r"\[([^|\]]+?)\s*\|\s*([^|\]]+?)(?:\s*\|[^\]]*)?\]")
@@ -39,6 +42,103 @@ _GENERIC_CHUNK_ID_PATTERN = re.compile(r"\b[A-Z][A-Z0-9-]+_p\d+_c\d+\b")
 _GENERIC_SOURCE_ID_PATTERN = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]+){2,}\b")
 # Pola angka untuk verifikasi klaim numerik tingkat kalimat (mendukung koma/titik desimal & ribuan)
 _NUMBER_PATTERN = re.compile(r"(?<![A-Za-z0-9_-])\d+(?:[.,]\d+)?(?![A-Za-z0-9_-])")
+
+_ID_CLAIM_STOPWORDS = frozenset(
+    {
+        "yang",
+        "dan",
+        "di",
+        "ke",
+        "dari",
+        "untuk",
+        "pada",
+        "dengan",
+        "apa",
+        "bagaimana",
+        "berapa",
+        "apakah",
+        "adalah",
+        "ini",
+        "itu",
+        "atau",
+        "dalam",
+        "tentang",
+        "mengenai",
+        "sebutkan",
+        "jelaskan",
+        "saja",
+        "agar",
+        "bila",
+        "jika",
+        "oleh",
+        "karena",
+        "serta",
+        "sebagai",
+        "tidak",
+        "bukan",
+        "dapat",
+        "bisa",
+        "akan",
+        "telah",
+        "sudah",
+        "belum",
+        "lebih",
+        "paling",
+        "semua",
+        "setiap",
+        "antara",
+        "melalui",
+        "berdasarkan",
+        "sesuai",
+        "menurut",
+        "tersebut",
+        "lain",
+        "lainnya",
+        "yaitu",
+        "yakni",
+        "maupun",
+        "hingga",
+        "sampai",
+        "saat",
+        "ketika",
+        "setelah",
+        "sebelum",
+        "selama",
+        "bahwa",
+        "sebab",
+        "maka",
+        "namun",
+        "tetapi",
+        "sedangkan",
+        "juga",
+        "hanya",
+        "hal",
+        "cara",
+        "secara",
+        "bagi",
+        "atas",
+        "seperti",
+        "merupakan",
+        "menjadi",
+        "memiliki",
+        "terdapat",
+        "ada",
+        "apabila",
+        "kalau",
+        "wajib",
+        "harus",
+        "perlu",
+        "boleh",
+        "masih",
+        "sedang",
+        "terlebih",
+        "para",
+        "tiap",
+        "suatu",
+    }
+)
+_ID_PREFIXES = ("meng", "meny", "mem", "men", "peng", "pem", "pen", "ber", "ter", "me", "di", "pe", "se", "ke")
+_ID_SUFFIXES = ("kan", "nya", "lah", "kah", "an", "i")
 
 RAG_GROUNDING_INSTRUCTIONS = """ATURAN SITASI & ANTI-HALUSINASI (WAJIB):
 1. Untuk pertanyaan terkait SOP dapur, regulasi pangan, alergen, gizi, atau pengurangan food waste, WAJIB panggil tool `retrieve_knowledge_base` terlebih dahulu.
@@ -51,20 +151,55 @@ RAG_GROUNDING_INSTRUCTIONS = """ATURAN SITASI & ANTI-HALUSINASI (WAJIB):
 
 def load_manifest_source_ids(manifest_path: Path | None = None) -> set[str]:
     """Membaca himpunan `source_id` resmi dari `data/knowledge_base/manifest.json`."""
+    return set(load_manifest_document_types(manifest_path).keys())
+
+
+def load_manifest_document_types(manifest_path: Path | None = None) -> dict[str, str]:
+    """Membaca pemetaan `source_id -> document_type` dari `data/knowledge_base/manifest.json`."""
     target = Path(manifest_path or DEFAULT_MANIFEST_PATH)
     if not target.exists():
-        return set()
+        return {}
     try:
         with target.open("r", encoding="utf-8") as fh:
             payload = json.load(fh)
-        return {
-            str(doc["source_id"]).strip()
-            for doc in payload.get("documents", [])
-            if isinstance(doc, dict) and doc.get("source_id")
-        }
+        mapping: dict[str, str] = {}
+        for doc in payload.get("documents", []):
+            if isinstance(doc, dict) and doc.get("source_id"):
+                sid = str(doc["source_id"]).strip()
+                dtype = str(doc.get("document_type") or "").strip()
+                mapping[sid] = dtype
+        return mapping
     except Exception as exc:  # noqa: BLE001 - fallback aman jika manifest rusak
-        logger.warning("Gagal membaca manifest source_id dari %s: %s", target, exc)
-        return set()
+        logger.warning("Gagal membaca manifest document_type dari %s: %s", target, exc)
+        return {}
+
+
+def _light_stem_indonesian(word: str) -> str:
+    """Stem ringan kata Bahasa Indonesia dengan sisa minimal 4 huruf."""
+    stem = word
+    for prefix in _ID_PREFIXES:
+        if stem.startswith(prefix) and len(stem) - len(prefix) >= 4:
+            stem = stem[len(prefix) :]
+            break
+    for suffix in _ID_SUFFIXES:
+        if stem.endswith(suffix) and len(stem) - len(suffix) >= 4:
+            stem = stem[: -len(suffix)]
+            break
+    return stem
+
+
+def _extract_content_tokens(text: str) -> set[str]:
+    """Menormalisasi teks non-numerik menjadi himpunan akar kata isi Bahasa Indonesia."""
+    cleaned = _CITATION_TAG_PATTERN.sub(" ", text).lower()
+    tokens: set[str] = set()
+    for raw in re.findall(r"[a-z0-9]+", cleaned):
+        if len(raw) <= 2 or raw.isdigit() or raw in _ID_CLAIM_STOPWORDS:
+            continue
+        stemmed = _light_stem_indonesian(raw)
+        if len(stemmed) <= 2 or stemmed in _ID_CLAIM_STOPWORDS:
+            continue
+        tokens.add(stemmed)
+    return tokens
 
 
 def _normalize_number_tokens(text: str) -> set[str]:
@@ -115,6 +250,7 @@ class CitationRecord:
     page_start: int | None
     page_end: int | None
     similarity: float
+    document_type: str = ""
 
     def format_tag(self) -> str:
         """Menghasilkan tag sitasi ringkas dan presisi untuk disematkan pada jawaban."""
@@ -137,6 +273,7 @@ class CitationRecord:
             "source_title": self.source_title,
             "issuer": self.issuer,
             "year": self.year,
+            "document_type": self.document_type,
             "section_title": self.section_title,
             "category": self.category,
             "page_start": self.page_start,
@@ -146,12 +283,16 @@ class CitationRecord:
         }
 
 
-def _result_to_citation(result: RetrievalResult) -> CitationRecord:
-    """Mengonversi RetrievalResult dari T03 menjadi CitationRecord terstruktur."""
+def _result_to_citation(
+    result: RetrievalResult,
+    manifest_doc_types: dict[str, str] | None = None,
+) -> CitationRecord:
+    """Mengonversi RetrievalResult menjadi CitationRecord terstruktur."""
     meta = result.metadata or {}
     source_id = str(meta.get("source_id") or result.chunk_id.split("_")[0])
     page_start = meta.get("page_start")
     page_end = meta.get("page_end")
+    doc_type = str(meta.get("document_type") or (manifest_doc_types or {}).get(source_id, "") or "")
 
     return CitationRecord(
         source_id=source_id,
@@ -164,6 +305,7 @@ def _result_to_citation(result: RetrievalResult) -> CitationRecord:
         page_start=int(page_start) if isinstance(page_start, (int, float)) else None,
         page_end=int(page_end) if isinstance(page_end, (int, float)) else None,
         similarity=float(result.similarity),
+        document_type=doc_type,
     )
 
 
@@ -200,6 +342,7 @@ class RAGKnowledgeTool:
         self.abstain_upper_threshold = abstain_upper_threshold
         self.enable_mmr = enable_mmr
         self.mmr_lambda = mmr_lambda
+        self._manifest_doc_types = load_manifest_document_types()
 
     @property
     def retriever(self) -> SemanticRetriever:
@@ -341,7 +484,7 @@ class RAGKnowledgeTool:
         grounded_candidates = [
             item for item in candidates if float(item.similarity) >= self.reject_threshold
         ]
-        citations = [_result_to_citation(item) for item in grounded_candidates]
+        citations = [_result_to_citation(item, self._manifest_doc_types) for item in grounded_candidates]
 
         serialized_results: list[dict[str, Any]] = []
         for item, citation in zip(grounded_candidates, citations, strict=True):
@@ -351,6 +494,7 @@ class RAGKnowledgeTool:
                     "source_id": citation.source_id,
                     "chunk_id": citation.chunk_id,
                     "source_title": citation.source_title,
+                    "document_type": citation.document_type,
                     "section_title": citation.section_title,
                     "category": citation.category,
                     "page_start": citation.page_start,
@@ -452,6 +596,10 @@ class GuardAuditSummary:
     unverified_chunk_ids: set[str] = field(default_factory=set)
     unverified_refs: list[str] = field(default_factory=list)
     unsupported_numbers: list[str] = field(default_factory=list)
+    claim_support_checked: int = 0
+    weak_claims: list[dict[str, Any]] = field(default_factory=list)
+    claims_fully_supported: bool | None = None
+    claim_support_ratios: list[float] = field(default_factory=list)
     missing_citations: bool = False
     grounding_verified: bool | None = None
     mcp_succeeded: bool = False
@@ -473,6 +621,7 @@ class HallucinationGuard:
         strict_ood_refusal: bool = True,
         flag_unverified_citations: bool = True,
         verify_numeric_claims: bool = True,
+        verify_claim_support: bool = True,
         manifest_path: Path | None = None,
     ) -> None:
         self.rag_tool_name = rag_tool_name
@@ -480,6 +629,7 @@ class HallucinationGuard:
         self.strict_ood_refusal = strict_ood_refusal
         self.flag_unverified_citations = flag_unverified_citations
         self.verify_numeric_claims = verify_numeric_claims
+        self.verify_claim_support = verify_claim_support
         self.manifest_source_ids = load_manifest_source_ids(manifest_path)
         self.last_audit: GuardAuditSummary | None = None
 
@@ -612,40 +762,70 @@ class HallucinationGuard:
         else:
             summary.missing_citations = False
 
-        # 3. Cek klaim angka per kalimat yang memuat sitasi
+        # 3. Cek klaim angka dan dukungan klaim non-numerik per kalimat yang memuat sitasi
         unsupported_numbers: list[str] = []
-        if self.verify_numeric_claims and has_accepted_or_abstain_rag and chunk_texts:
+        weak_claims: list[dict[str, Any]] = []
+        claim_support_ratios: list[float] = []
+        claim_support_checked = 0
+
+        if has_accepted_or_abstain_rag and chunk_texts and (self.verify_numeric_claims or self.verify_claim_support):
             for sentence in _split_sentences(answer_text):
                 tags_in_sentence = _CITATION_TAG_PATTERN.findall(sentence)
                 if not tags_in_sentence:
                     continue
                 sentence_body = _CITATION_TAG_PATTERN.sub("", sentence)
                 # Abaikan nomor urut daftar markdown di awal baris/kalimat (mis. "3. Pemisahan...")
-                sentence_body = re.sub(r"^\s*\d+[.)]\s+", "", sentence_body)
-                raw_numbers = _NUMBER_PATTERN.findall(sentence_body)
-                if not raw_numbers:
-                    continue
+                sentence_body = re.sub(r"^\s*\d+[.)]\s+", "", sentence_body).strip()
 
-                cited_chunk_pool = ""
+                pool_parts: list[str] = []
+                seen_pool_ids: set[str] = set()
                 for src_part, chk_part in tags_in_sentence:
                     chk_key = chk_part.strip()
                     if chk_key in chunk_texts:
-                        cited_chunk_pool += " " + chunk_texts[chk_key]
+                        if chk_key not in seen_pool_ids:
+                            seen_pool_ids.add(chk_key)
+                            pool_parts.append(chunk_texts[chk_key])
                     else:
                         # Fallback bila model menyitir source_id yang sah namun chunk_id sedikit berbeda
                         for cid, ctext in chunk_texts.items():
-                            if cid.startswith(src_part.strip()):
-                                cited_chunk_pool += " " + ctext
+                            if cid.startswith(src_part.strip()) and cid not in seen_pool_ids:
+                                seen_pool_ids.add(cid)
+                                pool_parts.append(ctext)
 
+                cited_chunk_pool = " ".join(pool_parts)
                 if not cited_chunk_pool.strip():
                     continue
-                allowed_nums = _normalize_number_tokens(cited_chunk_pool)
-                for num in raw_numbers:
-                    num_forms = _normalize_number_tokens(num)
-                    if not (num_forms & allowed_nums) and num not in unsupported_numbers:
-                        unsupported_numbers.append(num)
+
+                if self.verify_numeric_claims:
+                    raw_numbers = _NUMBER_PATTERN.findall(sentence_body)
+                    if raw_numbers:
+                        allowed_nums = _normalize_number_tokens(cited_chunk_pool)
+                        for num in raw_numbers:
+                            num_forms = _normalize_number_tokens(num)
+                            if not (num_forms & allowed_nums) and num not in unsupported_numbers:
+                                unsupported_numbers.append(num)
+
+                if self.verify_claim_support:
+                    sentence_tokens = _extract_content_tokens(sentence_body)
+                    if len(sentence_tokens) >= 3:
+                        chunk_tokens = _extract_content_tokens(cited_chunk_pool)
+                        ratio = len(sentence_tokens & chunk_tokens) / len(sentence_tokens)
+                        claim_support_checked += 1
+                        claim_support_ratios.append(ratio)
+                        if ratio < CLAIM_SUPPORT_THRESHOLD:
+                            weak_claims.append(
+                                {
+                                    "sentence": sentence_body[:200],
+                                    "support_ratio": round(ratio, 4),
+                                    "source_id": tags_in_sentence[0][0].strip(),
+                                }
+                            )
 
         summary.unsupported_numbers = unsupported_numbers
+        summary.claim_support_checked = claim_support_checked
+        summary.weak_claims = weak_claims
+        summary.claim_support_ratios = claim_support_ratios
+        summary.claims_fully_supported = None if claim_support_checked == 0 else (len(weak_claims) == 0)
         if not summary.rag_invoked:
             summary.grounding_verified = None
         else:

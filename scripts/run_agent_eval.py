@@ -403,17 +403,26 @@ def evaluate_run(
     grounding_verified: bool | None = None
     unverified_refs: list[str] = []
     unsupported_numbers: list[str] = []
+    claims_fully_supported: bool | None = None
+    avg_claim_support_ratio: float | None = None
 
     if audit is not None:
         verified_citations_count = len(audit.cited_chunk_ids & audit.observed_chunk_ids)
         grounding_verified = audit.grounding_verified
         unverified_refs = list(getattr(audit, "unverified_refs", []))
         unsupported_numbers = list(getattr(audit, "unsupported_numbers", []))
+        claims_fully_supported = getattr(audit, "claims_fully_supported", None)
+        ratios = list(getattr(audit, "claim_support_ratios", []) or [])
+        if ratios:
+            avg_claim_support_ratio = round(sum(ratios) / len(ratios), 4)
     elif grounding_audit is not None:
         verified_citations_count = int(grounding_audit.get("verified_citations_count", 0))
         grounding_verified = grounding_audit.get("grounding_verified")
         unverified_refs = list(grounding_audit.get("unverified_refs", []))
         unsupported_numbers = list(grounding_audit.get("unsupported_numbers", []))
+        claims_fully_supported = grounding_audit.get("claims_fully_supported")
+        raw_ratio = grounding_audit.get("avg_claim_support_ratio")
+        avg_claim_support_ratio = round(float(raw_ratio), 4) if isinstance(raw_ratio, (int, float)) else None
 
     if result.terminated_reason in {"model_error", "internal_error"} or not (result.answer or "").strip():
         grounding_verified = False
@@ -456,6 +465,8 @@ def evaluate_run(
         "citation_repairs_count": meta.get("citation_repairs_count", 0),
         "verified_citations_count": verified_citations_count,
         "grounding_verified": grounding_verified,
+        "claims_fully_supported": claims_fully_supported,
+        "avg_claim_support_ratio": avg_claim_support_ratio,
         "latency_ms": round(result.total_latency_ms, 2),
         "total_tokens": usage.get("total_token_count", 0),
         "model_name": result.model_name,
@@ -473,6 +484,18 @@ def _parse_optional_bool(val: Any) -> bool | None:
     if text in {"", "none", "null"}:
         return None
     return text in {"true", "1", "yes"}
+
+
+def _parse_optional_float(val: Any) -> float | None:
+    if val is None:
+        return None
+    text = str(val).strip().lower()
+    if text in {"", "none", "null"}:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
 
 
 def _load_existing_csv_rows(csv_path: Path) -> list[dict[str, Any]]:
@@ -495,6 +518,8 @@ def _load_existing_csv_rows(csv_path: Path) -> list[dict[str, Any]]:
                     "citation_repairs_count": int(float(raw.get("citation_repairs_count") or 0)),
                     "verified_citations_count": int(float(raw.get("verified_citations_count") or 0)),
                     "grounding_verified": _parse_optional_bool(raw.get("grounding_verified")),
+                    "claims_fully_supported": _parse_optional_bool(raw.get("claims_fully_supported")),
+                    "avg_claim_support_ratio": _parse_optional_float(raw.get("avg_claim_support_ratio")),
                     "latency_ms": float(raw.get("latency_ms") or 0.0),
                     "total_tokens": int(float(raw.get("total_tokens") or 0)),
                     "model_name": str(raw.get("model_name") or "") or None,
@@ -679,6 +704,16 @@ def run_evaluation(
     total_runs = len(all_rows)
     total_passed = sum(1 for r in all_rows if r["passed"])
     served_models = sorted({str(r["model_name"]) for r in all_rows if r.get("model_name")})
+    support_ratios = [
+        float(r["avg_claim_support_ratio"])
+        for r in all_rows
+        if isinstance(r.get("avg_claim_support_ratio"), (int, float))
+    ]
+    support_checks = [
+        bool(r["claims_fully_supported"])
+        for r in all_rows
+        if r.get("claims_fully_supported") is not None
+    ]
 
     summary = {
         "mode": "dry_run" if args.dry_run else "live",
@@ -699,6 +734,9 @@ def run_evaluation(
         "total_self_correction_succeeded": sum(r["self_correction_succeeded"] for r in all_rows),
         "total_redundant_calls_blocked": sum(r["redundant_calls_blocked"] for r in all_rows),
         "total_citation_repairs": sum(r["citation_repairs_count"] for r in all_rows),
+        "avg_claim_support_ratio": round(sum(support_ratios) / len(support_ratios), 4) if support_ratios else None,
+        "claims_fully_supported_count": sum(1 for v in support_checks if v),
+        "claims_checked_runs": len(support_checks),
         "models_used": served_models,
         "generation_config": generation_config_used,
         "per_scenario": per_scenario_stats,

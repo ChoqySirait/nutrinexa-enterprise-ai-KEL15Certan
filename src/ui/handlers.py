@@ -24,7 +24,8 @@ from src.ui.contracts import (
     ToolCallView,
     UiSessionState,
 )
-from src.ui.presenters.chat import build_chat_messages
+from src.ui.feedback import FeedbackLogger
+from src.ui.presenters.chat import build_chat_messages, build_chat_messages_with_runs
 from src.ui.presenters.sources import render_sources_panel
 from src.ui.presenters.status import (
     render_health_banner,
@@ -33,7 +34,7 @@ from src.ui.presenters.status import (
 )
 from src.ui.presenters.trace import render_run_summary, render_trace_panel
 from src.ui.runner import RunController
-from src.ui.texts import INPUT_ERRORS
+from src.ui.texts import INPUT_ERRORS, tool_label
 from src.ui.validation import normalize_query, validate_query
 
 __all__ = ["UiHandlers", "format_model_readonly", "render_approval_html"]
@@ -42,31 +43,60 @@ logger = logging.getLogger(__name__)
 _KEEP_TEXTBOX = object()
 
 
+def _format_arg_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "ya" if value else "tidak"
+    if isinstance(value, list):
+        return ", ".join(str(item) for item in value) if value else "-"
+    if value is None:
+        return "-"
+    return str(value)
+
+
 def render_approval_html(pending: ToolCallView | None) -> str:
     """Merender isi panel persetujuan alat (Human-in-the-Loop) dengan HTML yang aman."""
     if pending is None:
         return ""
-    tool_name = html.escape(pending.tool_name or "-")
-    source = html.escape(pending.source or "mcp")
-    args_pretty = html.escape(json.dumps(pending.args or {}, indent=2, ensure_ascii=False))
+    human_label = html.escape(tool_label(pending.tool_name or "-"))
+    raw_tool = html.escape(pending.tool_name or "-")
+    raw_source = html.escape(pending.source or "mcp")
+    args = pending.args or {}
+    if args:
+        arg_items = "".join(
+            f"<li><b>{html.escape(str(k))}:</b> {html.escape(_format_arg_value(v))}</li>"
+            for k, v in args.items()
+        )
+        args_list_html = f"<ul class='nx-kv-list'>{arg_items}</ul>"
+    else:
+        args_list_html = "<div class='nx-card-meta'>Tanpa parameter tambahan.</div>"
+
+    args_pretty = html.escape(json.dumps(args, indent=2, ensure_ascii=False))
     return (
         "<div class='nx-approval-title'>"
-        f"⏳ Menunggu Persetujuan Alat: <span class='nx-code-inline'>{tool_name}</span>"
+        f"Agen ingin menjalankan <strong>{human_label}</strong>"
         "</div>"
         "<div class='nx-approval-body'>"
-        f"<div>Sumber: <span class='nx-code-inline'>{source}</span></div>"
+        f"{args_list_html}"
+        "<details class='nx-approval-tech'>"
+        "<summary>Detail teknis</summary>"
+        f"<div class='nx-card-meta' style='margin-top:4px;'>"
+        f"Alat: <span class='nx-code-inline'>{raw_tool}</span> · "
+        f"Sumber: <span class='nx-code-inline'>{raw_source}</span>"
+        "</div>"
         f"<pre>{args_pretty}</pre>"
+        "</details>"
         "</div>"
     )
 
 
 def format_model_readonly(health: HealthView | None) -> str:
     """Merender informasi model aktif secara read-only untuk panel pengaturan sidebar."""
-    model = html.escape((health.model_selected if health else None) or "-")
-    mode = "Mode Tiruan" if (health and health.fake_backend) else "Backend Asli"
+    is_fake = bool(health and health.fake_backend)
+    model = "Layanan simulasi" if is_fake else ((health.model_selected if health else None) or "Belum tersedia")
+    mode = "Mode pengembangan" if is_fake else "Backend aktif"
     return (
         "<div class='nx-sidebar-readonly'>"
-        f"<div><b>Model aktif:</b> <span class='nx-code-inline'>{model}</span></div>"
+        f"<div><b>Model aktif:</b> {html.escape(model)}</div>"
         f"<div class='nx-card-meta' style='margin-top:3px;'>Mode: {html.escape(mode)}</div>"
         "</div>"
     )
@@ -76,11 +106,50 @@ def _ensure_session(session: UiSessionState | None) -> UiSessionState:
     return session if isinstance(session, UiSessionState) else UiSessionState()
 
 
-def _pending_ref_from_run(session: UiSessionState, run: RunViewState | None) -> dict[str, str] | None:
-    if run is None or not run.pending_approvals:
+def _resolve_run_for_like(session: UiSessionState, like_data: Any) -> RunViewState | None:
+    """Memetakan indeks pesan `gr.LikeData` ke `RunViewState` yang sesuai."""
+    if not session.runs:
         return None
-    call = run.pending_approvals[0]
-    return {"session_id": session.session_id, "call_id": call.call_id}
+    pairs = build_chat_messages_with_runs(session)
+    if not pairs:
+        return None
+
+    idx = getattr(like_data, "index", None)
+    if isinstance(idx, int) and 0 <= idx < len(pairs):
+        msg, run_idx = pairs[idx]
+        if msg.get("role") == "assistant":
+            return session.runs[run_idx]
+        # Jika Gradio mengirim indeks grup (consecutive role messages digabung), hitung grup.
+        groups: list[list[tuple[dict[str, Any], int]]] = []
+        for entry in pairs:
+            if not groups or groups[-1][0][0]["role"] != entry[0]["role"]:
+                groups.append([entry])
+            else:
+                groups[-1].append(entry)
+        if 0 <= idx < len(groups):
+            return session.runs[groups[idx][-1][1]]
+        return session.runs[run_idx]
+
+    if isinstance(idx, (tuple, list)) and len(idx) == 2:
+        groups = []
+        for entry in pairs:
+            if not groups or groups[-1][0][0]["role"] != entry[0]["role"]:
+                groups.append([entry])
+            else:
+                groups[-1].append(entry)
+        g_idx, s_idx = int(idx[0]), int(idx[1])
+        if 0 <= g_idx < len(groups) and 0 <= s_idx < len(groups[g_idx]):
+            return session.runs[groups[g_idx][s_idx][1]]
+
+    return session.last_run
+
+
+def _parse_liked_flag(raw_liked: Any) -> bool:
+    if isinstance(raw_liked, bool):
+        return raw_liked
+    if isinstance(raw_liked, str):
+        return raw_liked.strip().lower() != "dislike"
+    return bool(raw_liked)
 
 
 class UiHandlers:
@@ -91,10 +160,13 @@ class UiHandlers:
         service: AgentServiceProtocol,
         controller: RunController,
         config: UiConfig,
+        *,
+        feedback_logger: FeedbackLogger | None = None,
     ) -> None:
         self.service = service
         self.controller = controller
         self.config = config
+        self.feedback_logger = feedback_logger or FeedbackLogger()
 
     def build_outputs(
         self,
@@ -137,9 +209,10 @@ class UiHandlers:
             render_health_banner(health),
             gr.update(visible=pending_call is not None),
             render_approval_html(pending_call),
-            gr.update(interactive=can_send),
-            gr.update(interactive=busy_now),
+            gr.update(visible=not busy_now, interactive=can_send),
+            gr.update(visible=busy_now, interactive=busy_now),
             gr.update(interactive=can_regen),
+            gr.update(visible=len(session.runs) == 0),
         )
 
     async def submit(
@@ -254,8 +327,8 @@ class UiHandlers:
             state.reset()
             return self.build_outputs(state, health, textbox_value="", is_busy=False)
         except Exception:
-            logger.exception("Kesalahan saat membuat sesi baru")
-            gr.Warning("Gagal mereset sesi percakapan.")
+            logger.exception("Kesalahan saat membuat percakapan baru")
+            gr.Warning("Gagal mereset percakapan.")
             return self.build_outputs(state, health, is_busy=False)
 
     def resolve_approval(
@@ -284,12 +357,25 @@ class UiHandlers:
             return None, gr.update(visible=False)
 
     def approve(self, pending_ref: dict[str, str] | None) -> tuple[Any, Any]:
-        """Handler tombol Setujui pada panel persetujuan alat."""
+        """Handler tombol Jalankan pada panel persetujuan alat."""
         return self.resolve_approval(True, pending_ref)
 
     def reject(self, pending_ref: dict[str, str] | None) -> tuple[Any, Any]:
-        """Handler tombol Tolak pada panel persetujuan alat."""
+        """Handler tombol Jangan jalankan pada panel persetujuan alat."""
         return self.resolve_approval(False, pending_ref)
+
+    def record_feedback(self, session: UiSessionState | None, like_data: gr.LikeData) -> None:
+        """Mencatat umpan balik suka/tidak suka pengguna ke `FeedbackLogger`."""
+        state = _ensure_session(session)
+        try:
+            target_run = _resolve_run_for_like(state, like_data)
+            if target_run is None:
+                return
+            liked = _parse_liked_flag(getattr(like_data, "liked", True))
+            self.feedback_logger.record(state.session_id, target_run, liked)
+            gr.Info("Terima kasih atas masukannya.")
+        except Exception:
+            logger.exception("Kesalahan saat mencatat umpan balik pengguna")
 
     def update_settings(
         self,
@@ -315,7 +401,7 @@ class UiHandlers:
         session: UiSessionState | None,
         health: HealthView | None,
     ) -> tuple[Any, ...]:
-        """Memeriksa ulang kesiapan backend dan memperbarui chip status serta ketersediaan input."""
+        """Memeriksa ulang kesiapan backend dan memperbarui status serta ketersediaan input."""
         state = _ensure_session(session)
         try:
             status = await self.service.ahealth_check(run_preflight=True)
@@ -338,7 +424,7 @@ class UiHandlers:
             render_tool_table(last_run, next_health),
             format_model_readonly(next_health),
             gr.update(interactive=can_send),
-            gr.update(interactive=can_send),
+            gr.update(visible=not busy_now, interactive=can_send),
             gr.update(interactive=can_regen),
         )
 
@@ -347,8 +433,8 @@ class UiHandlers:
         """Menyinkronkan state tema terang/gelap dan label tombol pengalih."""
         try:
             normalized = "dark" if next_theme == "dark" else "light"
-            label = "☀️ Mode Terang" if normalized == "dark" else "🌙 Mode Gelap"
+            label = "Tema terang" if normalized == "dark" else "Tema gelap"
             return normalized, label
         except Exception:
             logger.exception("Kesalahan saat menyinkronkan tema")
-            return "light", "🌙 Mode Gelap"
+            return "light", "Tema gelap"

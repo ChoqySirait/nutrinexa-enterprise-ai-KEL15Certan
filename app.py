@@ -43,6 +43,7 @@ def main(argv: list[str] | None = None) -> int:
             share=config.share,
             theme=PASTIS_THEME,
             css=load_combined_css(),
+            footer_links=[],
         )
     except OSError as exc:
         logger.error(

@@ -38,40 +38,41 @@ body.dark,
 .gradio-container {
   --nx-primary: #10a37f;
   --nx-primary-soft: #e6f6f1;
-  --nx-accent: #f59e0b;
-  --nx-danger: #fa6466;
-  --nx-success: #19b866;
-  --nx-text: #111111;
-  --nx-muted: #555555;
+  --nx-accent: #d97706;
+  --nx-danger: #dc4c4e;
+  --nx-danger-soft: #fdecec;
+  --nx-danger-text: #991b1b;
+  --nx-success: #16a34a;
+  --nx-text: #111827;
+  --nx-muted: #4b5563;
   --nx-surface: #ffffff;
-  --nx-border: #e6e7ec;
+  --nx-border: #e5e7eb;
   --nx-radius: 12px;
 }
 
 .gradio-container.nx-dark {
-  --nx-primary: #19b866;
+  --nx-primary: #22c55e;
   --nx-primary-soft: #14332b;
-  --nx-accent: #fcd34d;
-  --nx-danger: #fa6466;
-  --nx-success: #3cc76a;
-  --nx-text: #f1f3f5;
-  --nx-muted: #a0a6b2;
-  --nx-surface: #20232b;
-  --nx-border: #323642;
+  --nx-accent: #fbbf24;
+  --nx-danger: #f87171;
+  --nx-danger-soft: #3b1c20;
+  --nx-danger-text: #fecaca;
+  --nx-success: #34d399;
+  --nx-text: #f3f4f6;
+  --nx-muted: #b0b7c3;
+  --nx-surface: #1f242d;
+  --nx-border: #323846;
   --nx-radius: 12px;
 }
 """
 
 THEME_TOGGLE_JS = """
 (currentTheme) => {
-  const nextTheme = currentTheme === "dark" ? "light" : "dark";
   const container = document.querySelector(".gradio-container");
+  const isDark = container ? container.classList.contains("nx-dark") : currentTheme === "dark";
+  const nextTheme = isDark ? "light" : "dark";
   if (container) {
-    if (nextTheme === "dark") {
-      container.classList.add("nx-dark");
-    } else {
-      container.classList.remove("nx-dark");
-    }
+    container.classList.toggle("nx-dark", nextTheme === "dark");
   }
   return [nextTheme];
 }

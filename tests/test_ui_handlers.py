@@ -130,7 +130,9 @@ def test_stop_cancels_running_task_and_preserves_history() -> None:
                 pass
 
         task = asyncio.create_task(_consume())
-        await asyncio.sleep(0.06)
+        while not session.runs:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.03)
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
@@ -276,3 +278,37 @@ def test_settings_recheck_and_html_escaping() -> None:
     assert "<script>" not in src_markup
     assert "&lt;script&gt;bad&lt;/script&gt;" in src_markup
     _ = ConversationSession  # pastikan impor tidak dianggap tak terpakai jika dibutuhkan
+
+
+def test_feedback_like_maps_message_index_to_correct_run(tmp_path: Any) -> None:
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from src.ui.feedback import FeedbackLogger
+    from src.ui.presenters.chat import build_chat_messages
+
+    fb_path = Path(tmp_path) / "feedback.jsonl"
+    svc = FakeAgentService(delay_s=0.0)
+    cfg = UiConfig(fake_backend=True, update_interval_ms=10)
+    ctrl = RunController(svc, update_interval_ms=10, approval_timeout_s=5.0)
+    handlers = UiHandlers(svc, ctrl, cfg, feedback_logger=FeedbackLogger(path=fb_path))
+    health = _make_health()
+    session = UiSessionState()
+
+    asyncio.run(_drain(handlers.submit("Apa aturan FEFO?", session, health)))
+    asyncio.run(_drain(handlers.submit("Bahan apa yang mendekati kedaluwarsa?", session, health)))
+    msgs = build_chat_messages(session)
+    # Run 0 memiliki user (0), tool (1), assistant (2) -> indeks pesan 2 adalah jawaban run 0
+    assert msgs[2]["role"] == "assistant"
+    assert "metadata" not in msgs[2]
+
+    handlers.record_feedback(session, SimpleNamespace(index=2, value="ans", liked=True))  # type: ignore[arg-type]
+    handlers.record_feedback(session, SimpleNamespace(index=len(msgs) - 1, value="ans", liked=False))  # type: ignore[arg-type]
+
+    entries = [json.loads(line) for line in fb_path.read_text(encoding="utf-8").splitlines()]
+    assert len(entries) == 2
+    assert entries[0]["run_id"] == session.runs[0].run_id
+    assert entries[0]["liked"] is True
+    assert entries[1]["run_id"] == session.runs[1].run_id
+    assert entries[1]["liked"] is False

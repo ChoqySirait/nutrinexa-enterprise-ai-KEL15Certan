@@ -18,26 +18,32 @@ from src.ui.presenters import sources as sources_presenter
 from src.ui.presenters import status as status_presenter
 from src.ui.presenters import trace as trace_presenter
 from src.ui.runner import RunController
-from src.ui.texts import APP_SUBTITLE, APP_TITLE, BUTTONS, DISCLAIMER, EXAMPLE_QUESTIONS
+from src.ui.texts import (
+    APP_SUBTITLE,
+    APP_TITLE,
+    BUTTONS,
+    DISCLAIMER,
+    EXAMPLE_PROMPTS,
+    HERO_SUBTITLE,
+    HERO_TITLE,
+    INPUT_PLACEHOLDER,
+)
 from src.ui.theme import LIGHT_INIT_JS, THEME_CSS_VARS, THEME_TOGGLE_JS
 
 __all__ = ["PASTIS_PLACEHOLDER_HTML", "build_demo", "load_combined_css"]
 
 _STYLES_PATH = Path(__file__).resolve().parent / "assets" / "styles.css"
 
-PASTIS_PLACEHOLDER_HTML = """
+PASTIS_PLACEHOLDER_HTML = f"""
 <div class="nx-hero">
   <div class="nx-hero-badge" aria-hidden="true">
-    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#10a37f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#10a37f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
       <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/>
       <path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/>
     </svg>
   </div>
-  <div class="nx-hero-hi">Halo Tim NutriNexa</div>
-  <h2 class="nx-hero-title">Asisten Operasional Dapur Zero-Waste</h2>
-  <p class="nx-hero-sub">
-    Optimalkan menu zero-waste, cek stok FEFO, substitusi nutrisi, dan verifikasi SOP dapur.
-  </p>
+  <h2 class="nx-hero-title">{html.escape(HERO_TITLE)}</h2>
+  <p class="nx-hero-sub">{html.escape(HERO_SUBTITLE)}</p>
 </div>
 """
 
@@ -64,7 +70,7 @@ def build_demo(
     config: UiConfig,
     initial_health: HealthView,
 ) -> gr.Blocks:
-    """Membangun instance `gr.Blocks` NutriNexa dengan gaya Pastis dan handler `RunController`."""
+    """Membangun instance `gr.Blocks` NutriNexa beserta handler `RunController`."""
     controller = RunController(
         service,
         update_interval_ms=config.update_interval_ms,
@@ -73,27 +79,28 @@ def build_demo(
     handlers = UiHandlers(service, controller, config)
     input_enabled = bool(initial_health.ready or initial_health.fake_backend)
 
-    with gr.Blocks(title=f"{APP_TITLE} — {APP_SUBTITLE}", fill_width=True) as demo:
+    with gr.Blocks(title=f"{APP_TITLE}: {APP_SUBTITLE}", fill_width=True) as demo:
         session_state = gr.State(value=_new_session_state)
         health_state = gr.State(value=initial_health)
         pending_approval_state = gr.State(value=None)
         theme_state = gr.State(value="light")
 
         with gr.Sidebar(
-            label="Pengaturan & Tema",
+            label="Pengaturan",
             open=False,
-            width=300,
+            width=280,
             position="left",
             elem_id=ELEM_IDS["settings"],
         ):
-            gr.Markdown("### Sesi & Tampilan")
-            sidebar_new_btn = gr.Button(f"＋ {BUTTONS['new_session']}", variant="primary")
-            theme_toggle_btn = gr.Button("🌙 Mode Gelap", variant="secondary")
-
-            gr.Markdown("### Pengaturan Agen")
+            gr.Markdown("### Pengaturan")
+            theme_toggle_btn = gr.Button(
+                "Tema gelap",
+                variant="secondary",
+                elem_id=ELEM_IDS["theme_toggle"],
+            )
             model_info_html = gr.HTML(value=format_model_readonly(initial_health))
             max_steps_slider = gr.Slider(
-                label="Batas Langkah ReAct",
+                label="Batas langkah",
                 minimum=4,
                 maximum=10,
                 step=1,
@@ -121,8 +128,10 @@ def build_demo(
                     "<path d='M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12'/>"
                     "</svg>"
                     "</span>"
+                    "<span class='nx-brand-text'>"
                     f"<span class='nx-brand-title'>{html.escape(APP_TITLE)}</span>"
                     f"<span class='nx-brand-sub'>{html.escape(APP_SUBTITLE)}</span>"
+                    "</span>"
                     "</div>"
                 )
             )
@@ -144,12 +153,7 @@ def build_demo(
         )
 
         with gr.Row(equal_height=False, elem_id="nx-main-row"):
-            with gr.Column(scale=0, min_width=54, elem_id="nx-rail-col"):
-                rail_new_btn = gr.Button("＋", elem_id="nx-rail-new-btn")
-                rail_retry_btn = gr.Button("↻", elem_classes=["nx-rail-btn"])
-                rail_stop_btn = gr.Button("⏹", elem_classes=["nx-rail-btn"])
-
-            with gr.Column(scale=3, min_width=340, elem_id="nx-chat-col"):
+            with gr.Column(scale=3, min_width=0, elem_id="nx-chat-col"):
                 chatbot = gr.Chatbot(
                     value=[],
                     label="Percakapan NutriNexa",
@@ -158,6 +162,7 @@ def build_demo(
                     layout="bubble",
                     placeholder=PASTIS_PLACEHOLDER_HTML,
                     buttons=["copy", "copy_all"],
+                    feedback_options=("Like", "Dislike"),
                     elem_id=ELEM_IDS["chatbot"],
                 )
 
@@ -165,69 +170,79 @@ def build_demo(
                     approval_html = gr.HTML(value="")
                     with gr.Row():
                         approve_btn = gr.Button(
-                            f"✅ {BUTTONS['approve']}",
+                            BUTTONS["approve"],
                             variant="primary",
                             size="sm",
                             elem_id=ELEM_IDS["approve"],
                         )
                         reject_btn = gr.Button(
-                            f"✕ {BUTTONS['reject']}",
-                            variant="stop",
+                            BUTTONS["reject"],
+                            variant="secondary",
                             size="sm",
                             elem_id=ELEM_IDS["reject"],
                         )
 
                 with gr.Group(elem_id="nx-composer"):
-                    msg_input = gr.Textbox(
-                        placeholder="Tulis pertanyaan — cek stok bahan, substitusi nutrisi, atau SOP gizi...",
-                        show_label=False,
-                        lines=1,
-                        max_lines=4,
-                        autofocus=True,
-                        interactive=input_enabled,
-                        elem_id=ELEM_IDS["input"],
-                    )
-                    with gr.Row(elem_classes=["nx-composer-bar"]):
+                    with gr.Row(elem_classes=["nx-composer-main"]):
+                        msg_input = gr.Textbox(
+                            placeholder=INPUT_PLACEHOLDER,
+                            show_label=False,
+                            lines=1,
+                            max_lines=4,
+                            autofocus=True,
+                            interactive=input_enabled,
+                            elem_id=ELEM_IDS["input"],
+                            scale=1,
+                        )
+                        send_btn = gr.Button(
+                            BUTTONS["send"],
+                            elem_id=ELEM_IDS["send"],
+                            size="sm",
+                            visible=True,
+                            interactive=input_enabled,
+                            scale=0,
+                        )
                         stop_btn = gr.Button(
                             BUTTONS["stop"],
                             elem_id=ELEM_IDS["stop"],
-                            elem_classes=["nx-chip-action"],
                             size="sm",
+                            visible=False,
                             interactive=False,
-                            scale=1,
+                            scale=0,
                         )
+                    with gr.Row(elem_classes=["nx-composer-actions"]):
                         retry_btn = gr.Button(
                             BUTTONS["regenerate"],
                             elem_id=ELEM_IDS["regenerate"],
-                            elem_classes=["nx-chip-action"],
+                            elem_classes=["nx-link-action"],
                             size="sm",
                             interactive=False,
-                            scale=1,
+                            scale=0,
                         )
                         new_session_btn = gr.Button(
                             BUTTONS["new_session"],
                             elem_id=ELEM_IDS["new_session"],
-                            elem_classes=["nx-chip-action"],
+                            elem_classes=["nx-link-action"],
                             size="sm",
-                            scale=1,
-                        )
-                        send_btn = gr.Button(
-                            f"↑ {BUTTONS['send']}",
-                            elem_id=ELEM_IDS["send"],
-                            size="sm",
-                            interactive=input_enabled,
-                            scale=1,
+                            scale=0,
                         )
 
-                gr.Examples(
-                    examples=[[q] for q in EXAMPLE_QUESTIONS],
-                    inputs=[msg_input],
-                    label="Contoh Cepat",
-                    elem_id=ELEM_IDS["examples"],
-                )
+                with (
+                    gr.Group(elem_id=ELEM_IDS["examples"], visible=True) as examples_group,
+                    gr.Row(elem_classes=["nx-examples-grid"]),
+                ):
+                    example_btns = [
+                        gr.Button(
+                            card_label,
+                            size="sm",
+                            variant="secondary",
+                            elem_classes=["nx-example-card"],
+                        )
+                        for card_label, _ in EXAMPLE_PROMPTS
+                    ]
 
             with (
-                gr.Column(scale=2, min_width=300, elem_id="nx-inspector-col"),
+                gr.Column(scale=2, min_width=0, elem_id="nx-inspector-col"),
                 gr.Tabs(elem_id="nx-inspector-tabs"),
             ):
                 with gr.Tab("Sumber", elem_id=ELEM_IDS["tab_sources"]):
@@ -235,7 +250,7 @@ def build_demo(
                         value=sources_presenter.render_sources_panel(None),
                         elem_id=ELEM_IDS["sources"],
                     )
-                with gr.Tab("Jejak Penalaran", elem_id=ELEM_IDS["tab_trace"]):
+                with gr.Tab("Jejak penalaran", elem_id=ELEM_IDS["tab_trace"]):
                     run_summary_html = gr.HTML(
                         value=trace_presenter.render_run_summary(None),
                         elem_id=ELEM_IDS["run_summary"],
@@ -244,7 +259,7 @@ def build_demo(
                         value=trace_presenter.render_trace_panel(None),
                         elem_id=ELEM_IDS["trace"],
                     )
-                with gr.Tab("Status Alat", elem_id=ELEM_IDS["tab_tools"]):
+                with gr.Tab("Status alat", elem_id=ELEM_IDS["tab_tools"]):
                     tools_html = gr.HTML(
                         value=status_presenter.render_tool_table(None, initial_health),
                         elem_id=ELEM_IDS["tools"],
@@ -268,6 +283,7 @@ def build_demo(
             send_btn,
             stop_btn,
             retry_btn,
+            examples_group,
         ]
 
         send_event = send_btn.click(
@@ -285,13 +301,22 @@ def build_demo(
             inputs=[session_state, health_state],
             outputs=ui_outputs,
         )
-        rail_retry_event = rail_retry_btn.click(
-            fn=handlers.regenerate,
-            inputs=[session_state, health_state],
-            outputs=ui_outputs,
-        )
 
-        agent_events = [send_event, submit_event, retry_event, rail_retry_event]
+        agent_events = [send_event, submit_event, retry_event]
+
+        for btn, (_, full_question) in zip(example_btns, EXAMPLE_PROMPTS, strict=True):
+            fill_ev = btn.click(
+                fn=lambda q=full_question: q,
+                inputs=None,
+                outputs=[msg_input],
+                queue=False,
+            )
+            run_ev = fill_ev.then(
+                fn=handlers.submit,
+                inputs=[msg_input, session_state, health_state],
+                outputs=ui_outputs,
+            )
+            agent_events.append(run_ev)
 
         stop_btn.click(
             fn=handlers.stop,
@@ -301,24 +326,15 @@ def build_demo(
             concurrency_limit=None,
             concurrency_id="control",
         )
-        rail_stop_btn.click(
-            fn=handlers.stop,
+
+        new_session_btn.click(
+            fn=handlers.new_session,
             inputs=[session_state, health_state],
             outputs=ui_outputs,
             cancels=agent_events,
             concurrency_limit=None,
             concurrency_id="control",
         )
-
-        for reset_btn in (new_session_btn, sidebar_new_btn, rail_new_btn):
-            reset_btn.click(
-                fn=handlers.new_session,
-                inputs=[session_state, health_state],
-                outputs=ui_outputs,
-                cancels=agent_events,
-                concurrency_limit=None,
-                concurrency_id="control",
-            )
 
         approve_btn.click(
             fn=handlers.approve,
@@ -333,6 +349,14 @@ def build_demo(
             outputs=[pending_approval_state, approval_panel],
             concurrency_limit=None,
             concurrency_id="hitl_approval",
+        )
+
+        chatbot.like(
+            fn=handlers.record_feedback,
+            inputs=[session_state],
+            outputs=None,
+            concurrency_limit=None,
+            concurrency_id="settings",
         )
 
         recheck_btn.click(

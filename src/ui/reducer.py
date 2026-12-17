@@ -66,11 +66,15 @@ def _status_from_finish(payload: dict[str, Any]) -> c.ToolCallStatus:
 
 def _card(item: dict[str, Any]) -> c.SourceCard:
     similarity = item.get("similarity")
+    raw_page = item.get("page_start")
+    page_start = int(raw_page) if isinstance(raw_page, (int, float)) else None
     return c.SourceCard(
         index=int(item.get("index") or 0),
         source_id=str(item.get("source_id") or ""),
         chunk_id=str(item.get("chunk_id") or ""),
         title=str(item.get("title") or item.get("source_id") or ""),
+        document_type=str(item.get("document_type") or ""),
+        page_start=page_start,
         category=str(item.get("category") or ""),
         similarity=float(similarity) if isinstance(similarity, int | float) else None,
         decision=str(item.get("decision") or ""),
@@ -89,11 +93,16 @@ def source_cards_from_metadata(sources: dict[str, Any] | None) -> tuple[list[c.S
 
 
 def _audit(payload: dict[str, Any]) -> c.AuditView:
+    raw_weak = payload.get("weak_claims") or []
+    weak_claims = [dict(item) for item in raw_weak if isinstance(item, dict)]
     return c.AuditView(
         grounding_verified=payload.get("grounding_verified"),
         verified_citations_count=int(payload.get("verified_citations_count") or 0),
         unverified_refs=list(payload.get("unverified_refs") or []),
         unsupported_numbers=[str(n) for n in payload.get("unsupported_numbers") or []],
+        claim_support_checked=int(payload.get("claim_support_checked") or 0),
+        weak_claims=weak_claims,
+        claims_fully_supported=payload.get("claims_fully_supported"),
         tool_references=list(payload.get("tool_references") or []),
         citation_repair=bool(payload.get("citation_repair")),
     )

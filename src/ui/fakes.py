@@ -25,6 +25,8 @@ _SOURCE_FEFO = {
     "source_id": "SOP-INVENTORY-FEFO-2026",
     "chunk_id": "SOP-INVENTORY-FEFO-2026_p001_c0000",
     "title": "SOP Rotasi Inventaris FEFO/FIFO",
+    "document_type": "team_authored_sop",
+    "page_start": None,
     "category": "sop",
     "similarity": 0.8912,
     "decision": "accept",
@@ -35,6 +37,8 @@ _SOURCE_RETRIEVED = {
     "source_id": "PEDOMAN-GIZI-SEIMBANG-2014",
     "chunk_id": "PEDOMAN-GIZI-SEIMBANG-2014_p003_c0002",
     "title": "Pedoman Gizi Seimbang",
+    "document_type": "official_regulation",
+    "page_start": None,
     "category": "pedoman",
     "similarity": 0.8611,
     "decision": "accept",
@@ -149,6 +153,9 @@ class FakeAgentService:
             "verified_citations_count": 0,
             "unverified_refs": [],
             "unsupported_numbers": [],
+            "claim_support_checked": 0,
+            "weak_claims": [],
+            "claims_fully_supported": None,
             "tool_references": [],
             "citation_repair": False,
         }
@@ -163,7 +170,12 @@ class FakeAgentService:
                 "retrieved_only": [{"index": 1, **_SOURCE_RETRIEVED}],
                 "tool_references": [],
             }
-            audit.update(grounding_verified=True, verified_citations_count=1)
+            audit.update(
+                grounding_verified=True,
+                verified_citations_count=1,
+                claim_support_checked=1,
+                claims_fully_supported=True,
+            )
         elif kind == "self_correction":
             await tool(
                 "check_inventory_stock", "mcp", {"item_name": "daging sapii"},
