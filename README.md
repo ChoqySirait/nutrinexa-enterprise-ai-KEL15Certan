@@ -167,4 +167,4 @@ Evaluasi kuantitatif diuji pada 16 dokumen korpus terverifikasi (51 chunks terin
 
 ## 🔒 Lisensi & Integritas Akademik
 Dikembangkan untuk mata kuliah Kecerdasan Buatan / Capstone Enterprise AI — Institut Teknologi Del.  
-Hak Cipta © 2026 Kelompok 15. Dilindungi lisensi akademik IT Del.
+Hak Cipta © 2026 Kelompok 15.
